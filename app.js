@@ -458,7 +458,7 @@ function snapshotFor(viewerId) {
     }
   }
 
-  const inGame = ['submit', 'reveal', 'vote', 'results'].includes(state.phase)
+  const inGame = ['submit', 'vote', 'results'].includes(state.phase)
   const winner = state.phase === 'gameover' && state.winnerId
     ? {
         id: state.winnerId,
@@ -485,7 +485,7 @@ function snapshotFor(viewerId) {
     letters: inGame ? state.letters.slice() : null,
     submittedCount: connectedIds.filter(id => state.submissions.some(s => s.playerId === id)).length,
     entryCount: state.submissions.length,
-    entries: (state.phase === 'reveal' || state.phase === 'vote') && state.publicEntries
+    entries: state.phase === 'vote' && state.publicEntries
       ? state.publicEntries.map(e => ({ id: e.id, text: e.text }))
       : null,
     votesIn: connectedIds.filter(id => !!state.votes[id]).length,
@@ -723,18 +723,6 @@ function closeSubmit() {
     return
   }
   state.publicEntries = shuffle(state.submissions.map(s => ({ id: s.id, text: s.text })))
-  state.phase = 'reveal'
-  state.phaseDeadline = 0
-  state.version += 1
-  lastRenderKey = ''
-  sendPrivateToAll()
-  broadcast(true)
-}
-
-function openVote() {
-  if (!session || session.role !== 'host') return
-  const state = session.state
-  if (state.phase !== 'reveal') return
   state.phase = 'vote'
   state.votes = {}
   state.phaseDeadline = Date.now() + VOTE_MS
@@ -1477,7 +1465,7 @@ function renderSubmit(snap, you) {
             <div class="locked-copy">
               <div class="eyebrow">Submitted</div>
               <p class="entry-text large">${renderEntryText(own.text)}</p>
-              <p class="hint">${snap.submittedCount} of ${snap.connectedCount} players are in. You can relax until the timer ends.</p>
+              <p class="hint">${snap.submittedCount} of ${snap.connectedCount} players are in. Voting starts as soon as everyone submits.</p>
             </div>
           </section>`
         : `
@@ -1493,40 +1481,6 @@ function renderSubmit(snap, you) {
           ${session.role === 'host' ? `
             <button class="btn ghost small" data-action="host-close-submit">Close submissions early</button>` : ''}
         </div>
-      </main>
-    </div>`
-}
-
-function renderReveal(snap, you) {
-  const entries = snap.entries || []
-  const own = you?.ownEntryId || null
-  return `
-    <div class="screen game-screen">
-      ${topbarHtml(snap)}
-      <main class="phase">
-        <div class="phase-head">
-          <div>
-            <div class="eyebrow">Round ${snap.round} · Reveal</div>
-            <h1>${esc(snap.category)}</h1>
-            <p class="phase-sub">${entries.length} anonymous backronyms. Read them before voting opens.</p>
-          </div>
-          <span class="letter-badge">${esc((snap.letters || []).join(' '))}</span>
-        </div>
-        <div class="entry-list">
-          ${entries.map((entry, index) => `
-            <article class="entry-card reveal-card ${entry.id === own ? 'own' : ''}">
-              <div class="entry-top">
-                <span class="entry-index">Entry ${index + 1}</span>
-                ${entry.id === own ? '<span class="tag">Yours</span>' : ''}
-              </div>
-              <p class="entry-text">${renderEntryText(entry.text)}</p>
-            </article>`).join('')}
-        </div>
-        ${session.role === 'host' ? `
-          <div class="host-controls">
-            <button class="btn primary big" data-action="host-open-vote">Start 30-second voting</button>
-          </div>` : `
-          <div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to open voting</div>`}
       </main>
     </div>`
 }
@@ -1743,7 +1697,6 @@ function render() {
   if (snap.phase === 'lobby') html = renderLobby(snap)
   else if (snap.phase === 'category_pick') html = renderCategoryPick(snap, you)
   else if (snap.phase === 'submit') html = renderSubmit(snap, you)
-  else if (snap.phase === 'reveal') html = renderReveal(snap, you)
   else if (snap.phase === 'vote') html = renderVote(snap, you)
   else if (snap.phase === 'results') html = renderResults(snap)
   else if (snap.phase === 'gameover') html = renderGameOver(snap)
@@ -1822,9 +1775,6 @@ function handleAction(action, value, extra) {
     case 'pick-category': return pickCategoryAction(value)
     case 'host-close-submit':
       if (session?.role === 'host') closeSubmit()
-      return
-    case 'host-open-vote':
-      if (session?.role === 'host') openVote()
       return
     case 'host-close-vote':
       if (session?.role === 'host') closeVote()
