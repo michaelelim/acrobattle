@@ -857,3 +857,46 @@ h1, h2, h3, p { margin-top: 0; }
   .audio-toggle { width: 38px; height: 38px; }
 }
 
+
+/* ---------- final showdown: two backronyms, one voting phase ---------- */
+
+.final-challenge-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  max-width: 700px;
+  margin: 0 auto 16px;
+}
+.final-challenge-card { padding: 20px; border-radius: 24px; }
+.final-challenge-card .eyebrow { color: var(--muted); opacity: 1; }
+.final-challenge-card h2 { margin: 4px 0 12px; font-size: 1.3rem; }
+.final-challenge-card .letter-badge { display: inline-block; }
+.final-challenge-card .entry-text { color: var(--ink); }
+.final-challenge-card .entry-text .word b { color: #667800; }
+.final-challenge-card .submit-time { color: var(--muted); }
+.final-challenge-card .submit-time b { color: #667800; }
+.final-prev-lock {
+  display: flex;
+  max-width: 680px;
+  margin: -4px auto 14px;
+  padding: 9px 14px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.final-vote-list { display: grid; gap: 18px; max-width: 740px; margin: 0 auto; }
+.final-vote-block {
+  padding: 17px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .12);
+}
+.final-vote-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  margin-bottom: 12px;
+}
+.final-vote-head .letter-badge { display: inline-block; margin-top: 6px; }
+.final-vote-block .cancel-notice { margin-bottom: 12px; }
+@media (max-width: 640px) {
+  .final-challenge-preview { grid-template-columns: 1fr; }
+  .final-vote-block { padding: 13px; border-radius: 20px; }
+}

@@ -9,7 +9,7 @@ Live site: https://michaelelim.github.io/acrophone/
 - **Host a room** — pick a name and create a room. The lobby shows a QR code and room code; tap the QR to show it full screen.
 - **Join** — scan the QR code or enter the room code and a display name. No account or app install needed. The room holds up to **10 players**, including the host.
 - **Pick a category** — the host picks the first category from three random choices. After each round, the previous winner picks from three new choices. A 20-second timer falls back to the host.
-- **Build a backronym** — random letters appear, cycling through 3, 4, 5, 4 letters. Each player gets **60 seconds** to write one word per letter, in order, plus **10 extra seconds for each letter over 3** (70 seconds for 4 letters, 80 seconds for 5). After submitting, the screen shows how long it took; players can edit their entry (which updates the submission time) and then press **Lock it in**. The round ends early once every connected player has locked in. Entries are validated privately on the host.
+- **Build a backronym** — random letters appear (A–Z except **X**), cycling through 3, 4, 5, 4 letters. Each player gets **60 seconds** to write one word per letter, in order, plus **10 extra seconds for each letter over 3** (70 seconds for 4 letters, 80 seconds for 5). After submitting, the screen shows how long it took; players can edit their entry (which updates the submission time) and then press **Lock it in**. The round ends early once every connected player has locked in. Entries are validated privately on the host.
 - **Need ideas?** — the submission screen has a help button that shows three random bundled words per letter. Each player can open it **once per round**, and using it costs **1 point**.
 - **Vote** — voting starts automatically as soon as everyone submits or the submission timer ends. Entries are shown anonymously, and everyone gets **60 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
 - **Score** —
@@ -21,7 +21,7 @@ Live site: https://michaelelim.github.io/acrophone/
   - With **two** submissions, players vote for a **1st favourite only** (no 2nd-place votes).
   - With **no** submissions, no points are awarded.
   - If two or more entries are identical (ignoring case and extra spaces), they cancel each other out, cannot receive votes, and are excluded from scoring and the speed bonus.
-- **Final showdown** — when the top score reaches **30**, the top two scorers play head to head in two backronym challenges. Only the remaining players vote in each challenge (one 1st-place vote per challenge). The finalist with the most votes across the two challenges is declared champion; ties fall back to challenge wins, then the higher original score.
+- **Final showdown** — when the top score reaches **30**, the top two scorers play head to head in two backronym challenges. Both finalists get **90 seconds** to enter both backronyms back to back; pressing **Lock it in** on the first immediately advances to the second. The remaining players then vote on both challenges in one 60-second voting phase (one winner per challenge). The finalist with the most votes across the two challenges is declared champion; ties fall back to challenge wins, then the higher original score.
 - **Win** — the final showdown champion wins the game.
 - **Next game** — the host can start a rematch from the final standings, returning everyone to the lobby.
 
@@ -58,5 +58,5 @@ Then open <http://127.0.0.1:4173>. For phones on the same network, serve on `0.0
 
 ## Audio
 
-Sound effects and the background loop come from the original CC0 Acrophone Party Audio Pack in `audio/` (see `audio/LICENSE`). Music defaults on for the host and off for joining players; sound effects stay on by default for everyone. Music and sound controls sit at the bottom-right of every screen. Audio unlocks on the first tap, countdown ticks play through the last 10 seconds (with urgent ticks in the last 3), and the music ducks under the win fanfare.
+Sound effects, the background loop, and the final-round remix come from the original CC0 Acrophone Party Audio Pack in `audio/` (see `audio/LICENSE`). Music defaults on for the host and off for joining players; sound effects stay on by default for everyone. Music and sound controls sit at the bottom-right of every screen. Audio unlocks on the first tap, countdown ticks play through the last 10 seconds (with urgent ticks in the last 3), a congratulatory cue plays when a round winner is declared, the final showdown switches to its remix loop, and the music ducks under the win fanfare.
 

@@ -2,7 +2,7 @@ import qrcode from './vendor/qrcode.mjs'
 import { CATEGORIES } from './categories.js'
 import { WORD_IDEAS } from './words.js'
 import {
-  MAX_PLAYERS, SUBMIT_MS, VOTE_MS, CATEGORY_PICK_MS, TARGET_SCORE,
+  MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
 } from './rules.js?v=3'
@@ -23,6 +23,8 @@ let toastTimer = null
 let lastRenderKey = ''
 let lastPhaseKey = ''
 let audioPhaseKey = ''
+let lastRoundCueKey = ''
+let lastFinalChallenge = null
 
 const ui = {
   draft: '',
@@ -31,7 +33,8 @@ const ui = {
   helpOpen: false,
   helpWords: [],
   helpUsed: false,
-  editingSubmission: false
+  editingSubmission: false,
+  finalPicks: {}
 }
 
 const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
@@ -101,7 +104,16 @@ function role() {
 }
 
 function currentSnap() {
-  return session ? session.snap : null
+  if (!session || !session.snap) return null
+  const snap = session.snap
+  const you = currentYou()
+  if (snap.final?.active && snap.phase === 'submit' && you?.finalChallenge) {
+    const challenge = (snap.final.challenges || []).find(c => c.index === you.finalChallenge)
+    if (challenge && (snap.category !== challenge.category || (snap.letters || []).join('') !== challenge.letters.join(''))) {
+      return { ...snap, category: challenge.category, letters: challenge.letters.slice(), letterCount: challenge.letters.length }
+    }
+  }
+  return snap
 }
 
 function currentYou() {
@@ -111,7 +123,7 @@ function currentYou() {
 
 function phaseTotal(snap) {
   const phase = snap?.phase
-  if (phase === 'submit') return submitMsForLetters((snap.letters || []).length || 3)
+  if (phase === 'submit') return snap.final?.active ? FINAL_SUBMIT_MS : submitMsForLetters((snap.letters || []).length || 3)
   if (phase === 'vote') return VOTE_MS
   if (phase === 'category_pick') return CATEGORY_PICK_MS
   return 0
@@ -139,7 +151,7 @@ function formatSubmitTime(ms) {
 }
 
 function submitElapsedMs(state, now = Date.now()) {
-  const total = submitMsForLetters(state.letters.length)
+  const total = state.final?.active ? FINAL_SUBMIT_MS : submitMsForLetters(state.letters.length)
   const start = (state.phaseDeadline || now) - total
   return Math.max(0, Math.min(total, now - start))
 }
@@ -152,6 +164,7 @@ function resetRoundUi() {
   ui.helpWords = []
   ui.helpUsed = false
   ui.editingSubmission = false
+  ui.finalPicks = {}
 }
 
 /* ------------------------------------------------------------------ */
@@ -162,6 +175,8 @@ function renderHome() {
   configureMusicForRole(true)
   stopMusic()
   audioPhaseKey = ''
+  lastRoundCueKey = ''
+  lastFinalChallenge = null
   lastRenderKey = 'home'
   lastPhaseKey = ''
   if (hostTimer) { clearInterval(hostTimer); hostTimer = null }
@@ -486,6 +501,16 @@ function publicFinalLeg(leg) {
   }
 }
 
+function currentFinalChallengeFor(state, playerId) {
+  const f = state.final
+  if (!f?.active || !f.finalistIds.includes(playerId)) return null
+  for (const challenge of f.challenges || []) {
+    const entry = state.submissions.find(s => s.playerId === playerId && s.challenge === challenge.index)
+    if (!entry || !entry.locked) return challenge.index
+  }
+  return null
+}
+
 function snapshotFor(viewerId) {
   const state = session.state
   const connectedPlayers = Object.values(state.players).filter(p => p.connected)
@@ -502,18 +527,39 @@ function snapshotFor(viewerId) {
   const finalistIds = finalActive ? state.final.finalistIds : []
   const submitterIds = finalActive ? finalistIds : connectedIds
   const voterIds = finalActive ? connectedIds.filter(id => !finalistIds.includes(id)) : connectedIds
+  const viewerFinalChallenge = finalActive && state.phase === 'submit' && viewerId
+    ? currentFinalChallengeFor(state, viewerId)
+    : null
+  const viewerChallenge = viewerFinalChallenge
+    ? state.final.challenges.find(c => c.index === viewerFinalChallenge)
+    : null
+  const mainChallenge = viewerChallenge || (finalActive ? state.final.challenges[0] : null)
+  const finalEntries = finalActive ? state.submissions.filter(s => s.challenge) : []
+  const finalEntriesLocked = finalEntries.filter(s => s.locked).length
 
   let you = null
   if (viewerId) {
-    const own = state.submissions.find(s => s.playerId === viewerId) || null
-    const ballot = state.votes[viewerId] || null
     const isFinalist = finalActive && finalistIds.includes(viewerId)
+    const own = finalActive
+      ? (isFinalist && viewerFinalChallenge != null
+          ? state.submissions.find(s => s.playerId === viewerId && s.challenge === viewerFinalChallenge) || null
+          : null)
+      : state.submissions.find(s => s.playerId === viewerId) || null
+    const ballot = state.votes[viewerId] || null
+    const finalSubmissions = isFinalist && state.phase === 'submit'
+      ? state.submissions.filter(s => s.playerId === viewerId).sort((a, b) => (a.challenge || 0) - (b.challenge || 0))
+          .map(s => ({ challenge: s.challenge, text: s.text, elapsedMs: s.elapsedMs || 0, locked: !!s.locked }))
+      : null
     you = {
       ownEntryId: own ? own.id : null,
       submission: state.phase === 'submit' && own
-        ? { id: own.id, text: own.text, elapsedMs: own.elapsedMs || 0, locked: !!own.locked }
+        ? { id: own.id, challenge: own.challenge || null, text: own.text, elapsedMs: own.elapsedMs || 0, locked: !!own.locked }
         : null,
-      ballot: state.phase === 'vote' && ballot ? { first: ballot.first, second: ballot.second } : null,
+      finalChallenge: viewerFinalChallenge,
+      finalSubmissions,
+      ballot: state.phase === 'vote' && ballot
+        ? (finalActive ? { picks: { ...(ballot.picks || {}) } } : { first: ballot.first, second: ballot.second })
+        : null,
       categoryOffers: state.phase === 'category_pick' && viewerId === state.chooserId
         ? state.categoryOffers.slice()
         : null,
@@ -545,9 +591,9 @@ function snapshotFor(viewerId) {
     standings: standingsFor(state),
     hostId: session.selfId,
     phaseRemaining: remainingFromState(state),
-    letterCount: state.letters.length || letterCountForRound(state.round || 1),
-    category: inGame ? state.category : null,
-    letters: inGame ? state.letters.slice() : null,
+    letterCount: (mainChallenge ? mainChallenge.letters.length : state.letters.length) || letterCountForRound(state.round || 1),
+    category: inGame ? (mainChallenge ? mainChallenge.category : state.category) : null,
+    letters: inGame ? (mainChallenge ? mainChallenge.letters.slice() : state.letters.slice()) : null,
     submittedCount: submitterIds.filter(id => state.submissions.some(s => s.playerId === id)).length,
     lockedCount: submitterIds.filter(id => state.submissions.some(s => s.playerId === id && s.locked)).length,
     submitterCount: submitterIds.length,
@@ -565,17 +611,31 @@ function snapshotFor(viewerId) {
     roundResult: state.phase === 'results' && !finalActive ? publicRoundResult(state.roundResult) : null,
     final: finalActive ? {
       active: true,
-      leg: state.final.leg,
-      totalLegs: state.final.totalLegs,
+      totalLegs: state.final.challenges.length,
       finalistIds: state.final.finalistIds.slice(),
       finalists: state.final.finalistIds.map(id => ({
         id,
         name: state.players[id]?.name || state.knownNames[id] || 'Player'
       })),
+      challenges: state.final.challenges.map(c => ({
+        index: c.index,
+        category: c.category,
+        letters: c.letters.slice()
+      })),
+      voteChallenges: state.phase === 'vote' && Array.isArray(state.final.voteEntries)
+        ? state.final.voteEntries.map(c => ({
+            index: c.index,
+            category: c.category,
+            letters: c.letters.slice(),
+            cancelledCount: c.cancelledCount || 0,
+            entries: c.entries.map(e => ({ id: e.id, text: e.text }))
+          }))
+        : null,
+      entriesLocked: finalEntriesLocked,
+      entriesTotal: finalistIds.length * 2,
       voteTotals: { ...state.final.voteTotals },
       legWins: { ...state.final.legWins },
       results: state.final.results.map(publicFinalLeg),
-      lastLeg: state.phase === 'results' ? publicFinalLeg(state.final.lastLeg) : null,
       winnerId: state.final.winnerId || null
     } : null,
     suddenDeath: !!state.suddenDeath?.active,
@@ -671,6 +731,8 @@ function drawCategoryOffers(state) {
 
 function hostStartGame() {
   unlockAudio()
+  lastRoundCueKey = ''
+  lastFinalChallenge = null
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'lobby') return
@@ -772,7 +834,7 @@ function duplicateKey(text) {
 function cancelDuplicateSubmissions(state) {
   const groups = new Map()
   for (const entry of state.submissions) {
-    const key = duplicateKey(entry.text)
+    const key = (entry.challenge || 1) + '|' + duplicateKey(entry.text)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(entry)
   }
@@ -787,17 +849,30 @@ function cancelDuplicateSubmissions(state) {
   return cancelled
 }
 
-function recordSubmission(state, playerId, rawText) {
+function recordSubmission(state, playerId, rawText, challengeInput = null) {
   if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
   if (!state.players[playerId]) return { error: 'You are not in this room.' }
-  if (state.final?.active && !state.final.finalistIds.includes(playerId)) {
+  const isFinal = !!state.final?.active
+  if (isFinal && !state.final.finalistIds.includes(playerId)) {
     return { error: 'Only the finalists can submit in the final round.' }
   }
   const now = Date.now()
   if (now > state.phaseDeadline) return { error: 'Time is up for this round.' }
-  const existing = state.submissions.find(s => s.playerId === playerId)
-  if (existing?.locked) return { error: 'Your submission is locked in.' }
-  const valid = validateEntry(rawText, state.letters)
+  let challenge = 1
+  let letters = state.letters
+  if (isFinal) {
+    challenge = Number(challengeInput)
+    const definition = state.final.challenges.find(c => c.index === challenge)
+    if (!definition) return { error: 'That final challenge is not available.' }
+    if (challenge === 2) {
+      const first = state.submissions.find(s => s.playerId === playerId && s.challenge === 1)
+      if (!first?.locked) return { error: 'Lock in backronym 1 before starting backronym 2.' }
+    }
+    letters = definition.letters
+  }
+  const existing = state.submissions.find(s => s.playerId === playerId && (!isFinal || s.challenge === challenge))
+  if (existing?.locked) return { error: isFinal ? 'This backronym is locked in.' : 'Your submission is locked in.' }
+  const valid = validateEntry(rawText, letters)
   if (!valid.ok) return { error: valid.error }
   if (existing) {
     existing.text = valid.text
@@ -808,6 +883,7 @@ function recordSubmission(state, playerId, rawText) {
     state.submissions.push({
       id: 'e' + (++state.entrySeq),
       playerId,
+      challenge,
       text: valid.text,
       seq: ++state.submitSeq,
       receivedAt: now,
@@ -819,14 +895,22 @@ function recordSubmission(state, playerId, rawText) {
   return { ok: true }
 }
 
-function lockSubmission(state, playerId) {
+function lockSubmission(state, playerId, challengeInput = null) {
   if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
   if (!state.players[playerId]) return { error: 'You are not in this room.' }
-  if (state.final?.active && !state.final.finalistIds.includes(playerId)) {
+  const isFinal = !!state.final?.active
+  if (isFinal && !state.final.finalistIds.includes(playerId)) {
     return { error: 'Only the finalists can lock a submission in the final round.' }
   }
   if (Date.now() > state.phaseDeadline) return { error: 'Time is up for this round.' }
-  const entry = state.submissions.find(s => s.playerId === playerId)
+  let challenge = 1
+  if (isFinal) {
+    challenge = Number(challengeInput)
+    if (!state.final.challenges.some(c => c.index === challenge)) {
+      return { error: 'That final challenge is not available.' }
+    }
+  }
+  const entry = state.submissions.find(s => s.playerId === playerId && (!isFinal || s.challenge === challenge))
   if (!entry) return { error: 'Submit a backronym before locking it in.' }
   if (entry.locked) return { ok: true }
   entry.locked = true
@@ -834,20 +918,20 @@ function lockSubmission(state, playerId) {
   return { ok: true }
 }
 
-function applyHostSubmit(playerId, text) {
+function applyHostSubmit(playerId, text, challenge = null) {
   if (!session || session.role !== 'host') return
   const state = session.state
-  const result = recordSubmission(state, playerId, text)
+  const result = recordSubmission(state, playerId, text, challenge)
   if (!result.ok) { toast(result.error); return }
   session.net.sendSnap(snapshotFor(playerId), playerId)
   lastRenderKey = ''
   broadcast(true)
 }
 
-function applyHostLock(playerId) {
+function applyHostLock(playerId, challenge = null) {
   if (!session || session.role !== 'host') return
   const state = session.state
-  const result = lockSubmission(state, playerId)
+  const result = lockSubmission(state, playerId, challenge)
   if (!result.ok) { toast(result.error); return }
   session.net.sendSnap(snapshotFor(playerId), playerId)
   lastRenderKey = ''
@@ -861,12 +945,15 @@ function submitMyEntry(raw) {
   if (own?.locked) { toast('Your submission is locked in.'); return }
   const valid = validateEntry(raw, snap.letters)
   if (!valid.ok) { toast(valid.error); return }
+  const final = !!snap.final?.active
+  const challenge = final ? currentYou()?.finalChallenge : null
+  if (final && !challenge) { toast('Both backronyms are locked in.'); return }
   playCue(own ? 'edit' : 'submit')
   ui.draft = valid.text
   ui.editingSubmission = false
-  if (session.role === 'host') applyHostSubmit(session.selfId, valid.text)
+  if (session.role === 'host') applyHostSubmit(session.selfId, valid.text, challenge)
   else {
-    session.net.sendIntent({ type: 'submit', text: valid.text }, snap.hostId)
+    session.net.sendIntent({ type: 'submit', text: valid.text, challenge }, snap.hostId)
     lastRenderKey = ''
     render()
   }
@@ -877,9 +964,12 @@ function lockMySubmission() {
   if (!session || !snap || snap.phase !== 'submit') return
   if (!currentYou()?.submission) { toast('Submit a backronym first.'); return }
   if (currentYou()?.submission?.locked) return
+  const final = !!snap.final?.active
+  const challenge = final ? currentYou()?.finalChallenge : null
+  if (final && !challenge) return
   playCue('lock')
-  if (session.role === 'host') applyHostLock(session.selfId)
-  else session.net.sendIntent({ type: 'lock' }, snap.hostId)
+  if (session.role === 'host') applyHostLock(session.selfId, challenge)
+  else session.net.sendIntent({ type: 'lock', challenge }, snap.hostId)
 }
 
 function startEditSubmission() {
@@ -952,11 +1042,34 @@ function closeSubmit() {
   broadcast(true)
 }
 
-function ballotError(state, playerId, ballot) {
+function requiredFinalChallenges(state) {
+  return (state.final?.voteEntries || []).filter(c => c.entries.length >= 2)
+}
+
+function finalBallotError(state, playerId, ballot) {
   if (!state.players[playerId]) return 'You are not in this room.'
-  if (state.final?.active && state.final.finalistIds.includes(playerId)) {
+  if (state.final?.finalistIds.includes(playerId)) {
     return 'Only the remaining players can vote in the final round.'
   }
+  if (state.votes[playerId]) return 'Your votes are already locked in.'
+  if (Date.now() > state.phaseDeadline) return 'Time is up for voting.'
+  const needed = requiredFinalChallenges(state)
+  if (!needed.length) return ''
+  if (!ballot || typeof ballot !== 'object' || !ballot.picks || typeof ballot.picks !== 'object') {
+    return 'Pick a winner for each challenge.'
+  }
+  for (const challenge of needed) {
+    const pick = ballot.picks[challenge.index] ?? ballot.picks[String(challenge.index)]
+    if (!pick || !challenge.entries.some(e => e.id === pick)) {
+      return 'Pick a winner for each challenge.'
+    }
+  }
+  return ''
+}
+
+function ballotError(state, playerId, ballot) {
+  if (!state.players[playerId]) return 'You are not in this room.'
+  if (state.final?.active) return finalBallotError(state, playerId, ballot)
   if (state.votes[playerId]) return 'Your votes are already locked in.'
   if (Date.now() > state.phaseDeadline) return 'Time is up for voting.'
   const entryIds = (state.publicEntries || []).map(e => e.id)
@@ -978,7 +1091,9 @@ function applyHostVote(playerId, ballot) {
   const player = state.players[playerId]
   if (!player) return
   player.lastSeen = Date.now()
-  state.votes[playerId] = { first: ballot.first, second: ballot.second || null }
+  state.votes[playerId] = state.final?.active
+    ? { picks: { ...ballot.picks } }
+    : { first: ballot.first, second: ballot.second || null }
   state.version += 1
   session.net.sendSnap(snapshotFor(playerId), playerId)
   broadcast(true)
@@ -987,6 +1102,18 @@ function applyHostVote(playerId, ballot) {
 function submitMyBallot() {
   const snap = currentSnap()
   if (!session || !snap || snap.phase !== 'vote') return
+  if (snap.final?.active) {
+    const needed = (snap.final.voteChallenges || []).filter(c => c.entries.length >= 2)
+    const picks = {}
+    for (const challenge of needed) picks[challenge.index] = ui.finalPicks[challenge.index] || null
+    const complete = needed.every(c => picks[c.index] && c.entries.some(e => e.id === picks[c.index]))
+    if (!complete) { toast('Pick a winner for each challenge.'); return }
+    const ballot = { picks }
+    playCue('vote')
+    if (session.role === 'host') applyHostVote(session.selfId, ballot)
+    else session.net.sendIntent({ type: 'vote', ballot }, snap.hostId)
+    return
+  }
   const entryIds = (snap.entries || []).map(e => e.id)
   const firstOnly = entryIds.length <= 2
   const ballot = { first: ui.voteFirst, second: firstOnly ? null : ui.voteSecond }
@@ -1007,7 +1134,7 @@ function closeVote() {
   const state = session.state
   if (state.phase !== 'vote') return
   if (state.final?.active) {
-    finishFinalLeg(state.submissions.filter(s => !s.cancelled), state.votes)
+    finishFinalVote(state.votes)
     return
   }
   const entries = state.submissions.filter(s => !s.cancelled)
@@ -1061,32 +1188,37 @@ function startFinalShowdown(standings) {
   }
   state.final = {
     active: true,
-    leg: 0,
-    totalLegs: 2,
     finalistIds,
+    challenges: [],
+    voteEntries: null,
     results: [],
     voteTotals: Object.fromEntries(finalistIds.map(id => [id, 0])),
     legWins: Object.fromEntries(finalistIds.map(id => [id, 0])),
-    lastLeg: null,
     winnerId: null
   }
   state.roundResult = null
   state.suddenDeath = null
-  startFinalLeg()
+  startFinalChallenges()
 }
 
-function startFinalLeg() {
+function startFinalChallenges() {
   const state = session.state
   const f = state.final
-  f.leg += 1
-  f.lastLeg = null
-  const category = drawCategoryOffers(state)[0]
-  state.category = category
-  if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
-  state.lastCategory = category
-  state.letters = randomLetters(letterCountForRound((state.round || 0) + f.leg))
+  const challenges = []
+  for (let index = 1; index <= 2; index++) {
+    const category = drawCategoryOffers(state)[0]
+    if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
+    state.lastCategory = category
+    const letters = randomLetters(letterCountForRound((state.round || 0) + index))
+    challenges.push({ index, category, letters })
+  }
+  f.challenges = challenges
+  f.voteEntries = null
+  f.results = []
+  state.category = challenges[0].category
+  state.letters = challenges[0].letters.slice()
   state.phase = 'submit'
-  state.phaseDeadline = Date.now() + submitMsForLetters(state.letters.length)
+  state.phaseDeadline = Date.now() + FINAL_SUBMIT_MS
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
@@ -1104,21 +1236,26 @@ function startFinalLeg() {
 
 function closeFinalSubmit() {
   const state = session.state
+  const f = state.final
   cancelDuplicateSubmissions(state)
-  const entries = state.submissions.filter(s => !s.cancelled)
-  if (entries.length === 0) {
-    finishFinalLeg([], {}, null)
+  let needsVote = false
+  const voteEntries = f.challenges.map(challenge => {
+    const all = state.submissions.filter(s => s.challenge === challenge.index)
+    const active = all.filter(s => !s.cancelled)
+    if (active.length >= 2) needsVote = true
+    return {
+      index: challenge.index,
+      category: challenge.category,
+      letters: challenge.letters.slice(),
+      cancelledCount: all.filter(s => s.cancelled).length,
+      entries: shuffle(active.map(e => ({ id: e.id, text: e.text })))
+    }
+  })
+  if (!needsVote || !eligibleVoterIds(state).length) {
+    finishFinalVote({})
     return
   }
-  if (entries.length === 1) {
-    finishFinalLeg(entries, {}, entries[0].playerId)
-    return
-  }
-  state.publicEntries = shuffle(entries.map(e => ({ id: e.id, text: e.text })))
-  if (!eligibleVoterIds(state).length) {
-    finishFinalLeg(entries, {}, null)
-    return
-  }
+  f.voteEntries = voteEntries
   state.phase = 'vote'
   state.votes = {}
   state.phaseDeadline = Date.now() + VOTE_MS
@@ -1129,61 +1266,60 @@ function closeFinalSubmit() {
   broadcast(true)
 }
 
-function finishFinalLeg(entries, votes, autoWinnerId = null) {
+function finishFinalVote(votes) {
   const state = session.state
   const f = state.final
-  const byId = new Map(entries.map(e => [e.id, e]))
-  const tally = Object.fromEntries(f.finalistIds.map(id => [id, 0]))
-  let ballots = 0
-  for (const ballot of Object.values(votes || {})) {
-    const entry = byId.get(ballot?.first)
-    if (!entry || !f.finalistIds.includes(entry.playerId)) continue
-    tally[entry.playerId] = (tally[entry.playerId] || 0) + 1
-    ballots += 1
-  }
-  let legWinnerId = autoWinnerId
-  if (!legWinnerId) {
-    const ranked = f.finalistIds.slice().sort((a, b) => (tally[b] || 0) - (tally[a] || 0))
-    if (ranked.length === 2 && (tally[ranked[0]] || 0) > (tally[ranked[1]] || 0)) {
-      legWinnerId = ranked[0]
+  for (const challenge of f.challenges) {
+    const all = state.submissions.filter(s => s.challenge === challenge.index)
+    const active = all.filter(s => !s.cancelled).sort((a, b) => a.seq - b.seq)
+    const tally = Object.fromEntries(f.finalistIds.map(id => [id, 0]))
+    const entryVotes = Object.fromEntries(active.map(e => [e.id, 0]))
+    let counted = 0
+    if (active.length >= 2) {
+      for (const ballot of Object.values(votes || {})) {
+        const pick = ballot?.picks?.[challenge.index] ?? ballot?.picks?.[String(challenge.index)]
+        const entry = active.find(e => e.id === pick)
+        if (!entry) continue
+        tally[entry.playerId] = (tally[entry.playerId] || 0) + 1
+        entryVotes[entry.id] = (entryVotes[entry.id] || 0) + 1
+        counted += 1
+      }
     }
+    let legWinnerId = null
+    if (active.length === 1) {
+      legWinnerId = active[0].playerId
+    } else if (active.length >= 2) {
+      const ranked = f.finalistIds.slice().sort((a, b) => (tally[b] || 0) - (tally[a] || 0))
+      if ((tally[ranked[0]] || 0) > (tally[ranked[1]] || 0)) legWinnerId = ranked[0]
+    }
+    for (const id of f.finalistIds) {
+      f.voteTotals[id] = (f.voteTotals[id] || 0) + (tally[id] || 0)
+    }
+    if (legWinnerId) f.legWins[legWinnerId] = (f.legWins[legWinnerId] || 0) + 1
+    f.results.push({
+      leg: challenge.index,
+      category: challenge.category,
+      letters: challenge.letters.slice(),
+      ballots: counted,
+      cancelledCount: all.filter(s => s.cancelled).length,
+      entries: active.map(e => ({
+        id: e.id,
+        playerId: e.playerId,
+        text: e.text,
+        votes: entryVotes[e.id] || 0,
+        winner: e.playerId === legWinnerId
+      })),
+      legWinnerId,
+      voteTotals: { ...f.voteTotals },
+      legWins: { ...f.legWins }
+    })
   }
-  for (const id of f.finalistIds) {
-    f.voteTotals[id] = (f.voteTotals[id] || 0) + (tally[id] || 0)
-  }
-  if (legWinnerId) f.legWins[legWinnerId] = (f.legWins[legWinnerId] || 0) + 1
-  const legResult = {
-    leg: f.leg,
-    category: state.category,
-    letters: state.letters.slice(),
-    ballots,
-    cancelledCount: state.submissions.filter(s => s.cancelled).length,
-    entries: entries.map(e => ({
-      id: e.id,
-      playerId: e.playerId,
-      text: e.text,
-      votes: tally[e.playerId] || 0,
-      winner: e.playerId === legWinnerId
-    })),
-    legWinnerId,
-    voteTotals: { ...f.voteTotals },
-    legWins: { ...f.legWins }
-  }
-  f.results.push(legResult)
-  f.lastLeg = legResult
+  f.voteEntries = null
   state.publicEntries = null
   state.votes = {}
   state.phaseDeadline = 0
   state.roundResult = null
-  if (f.leg >= f.totalLegs) {
-    finalizeFinalShowdown()
-    return
-  }
-  state.phase = 'results'
-  state.version += 1
-  lastRenderKey = ''
-  sendPrivateToAll()
-  broadcast(true)
+  finalizeFinalShowdown()
 }
 
 function finalizeFinalShowdown() {
@@ -1214,11 +1350,6 @@ function continueAfterResults() {
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'results') return
-
-  if (state.final?.active) {
-    if (state.final.leg < state.final.totalLegs) startFinalLeg()
-    return
-  }
 
   if (state.suddenDeath?.active) {
     const candidates = state.suddenDeath.playerIds
@@ -1253,6 +1384,8 @@ function continueAfterResults() {
 }
 
 function playAgain() {
+  lastRoundCueKey = ''
+  lastFinalChallenge = null
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'gameover') return
@@ -1294,7 +1427,10 @@ function eligibleVoterIds(state) {
 function allConnectedLocked(state) {
   if (state.final?.active) {
     const ids = state.final.finalistIds
-    return ids.length > 0 && ids.every(id => state.submissions.some(s => s.playerId === id && s.locked))
+    const challenges = state.final.challenges || []
+    return ids.length > 0 && challenges.length > 0 && ids.every(id =>
+      challenges.every(c => state.submissions.some(s => s.playerId === id && s.challenge === c.index && s.locked))
+    )
   }
   const connected = Object.entries(state.players).filter(([, p]) => p.connected)
   if (!connected.length) return false
@@ -1427,7 +1563,7 @@ function hostIntent(rawPeerId, msg) {
     const player = state.players[peerId]
     if (!player) return
     player.lastSeen = Date.now()
-    const result = recordSubmission(state, peerId, msg.text)
+    const result = recordSubmission(state, peerId, msg.text, msg.challenge)
     if (!result.ok) {
       net.sendEvent({ kind: 'notice', message: result.error }, peerId)
       return
@@ -1440,7 +1576,7 @@ function hostIntent(rawPeerId, msg) {
     const player = state.players[peerId]
     if (!player) return
     player.lastSeen = Date.now()
-    const result = lockSubmission(state, peerId)
+    const result = lockSubmission(state, peerId, msg.challenge)
     if (!result.ok) {
       net.sendEvent({ kind: 'notice', message: result.error }, peerId)
       return
@@ -1458,7 +1594,9 @@ function hostIntent(rawPeerId, msg) {
       net.sendEvent({ kind: 'notice', message: error }, peerId)
       return
     }
-    state.votes[peerId] = { first: msg.ballot.first, second: msg.ballot.second || null }
+    state.votes[peerId] = state.final?.active
+      ? { picks: { ...msg.ballot.picks } }
+      : { first: msg.ballot.first, second: msg.ballot.second || null }
     state.version += 1
     net.sendSnap(snapshotFor(peerId), peerId)
     lastRenderKey = ''
@@ -1576,19 +1714,22 @@ function applySnapshot(snap) {
   if (!session || session.role !== 'player' || session.full || !snap || typeof snap !== 'object') return
   if (session.hostGone) session.hostGone = false
   const prev = session.snap
-  const prevFinalLeg = prev?.final?.leg || 0
-  const nextFinalLeg = snap.final?.leg || 0
-  if (prev && (prev.round !== snap.round || prev.phase !== snap.phase || prevFinalLeg !== nextFinalLeg)) {
+  const prevFinal = !!prev?.final?.active
+  const nextFinal = !!snap.final?.active
+  if (prev && (prev.round !== snap.round || prev.phase !== snap.phase || prevFinal !== nextFinal)) {
     ui.voteFirst = null
     ui.voteSecond = null
+    ui.finalPicks = {}
     ui.editingSubmission = false
-    if (snap.phase === 'submit') ui.draft = ''
+    if (snap.phase === 'submit') {
+      ui.draft = ''
+      ui.helpOpen = false
+      ui.helpWords = []
+      ui.helpUsed = false
+    }
   }
-  if (prev && (prev.round !== snap.round || prevFinalLeg !== nextFinalLeg)) {
+  if (prev && (prev.round !== snap.round || prevFinal !== nextFinal)) {
     session.you = null
-    ui.helpOpen = false
-    ui.helpWords = []
-    ui.helpUsed = false
   }
   if (snap.you) session.you = snap.you
   const wasJoined = session.joined
@@ -1933,23 +2074,63 @@ function renderFinalSubmitWaiting(snap) {
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">Final · Challenge ${f.leg} of ${f.totalLegs}</div>
-            <h1>${esc(snap.category)}</h1>
-            <p class="phase-sub">The finalists are writing their backronyms.</p>
+            <div class="eyebrow">Final · 90 seconds · Both backronyms</div>
+            <h1>The finalists are writing</h1>
+            <p class="phase-sub">${esc(names)} are building two backronyms back to back. Voting opens on both once they finish or time runs out.</p>
           </div>
           ${timerBlock()}
         </div>
-        <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
-          ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
+        <div class="final-challenge-preview">
+          ${(f.challenges || []).map(c => `
+            <section class="panel final-challenge-card">
+              <div class="eyebrow">Challenge ${c.index} · ${c.letters.length} letters</div>
+              <h2>${esc(c.category)}</h2>
+              <span class="letter-badge">${esc(c.letters.join(' '))}</span>
+            </section>`).join('')}
         </div>
-        ${snap.cancelledCount ? `<div class="cancel-notice">${snap.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
         <div class="panel waiting-card">
           <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
           <h2>${esc(names)} are writing</h2>
-          <p>You're not a finalist in this challenge. The remaining players will vote once both finalists lock in.</p>
+          <p>You're not a finalist in this final. The remaining players will vote on both challenges once submissions close.</p>
         </div>
         <div class="phase-foot">
-          <span class="stat">${snap.lockedCount} of ${snap.submitterCount} locked in · ${snap.submittedCount} submitted</span>
+          <span class="stat">${f.entriesLocked} of ${f.entriesTotal} backronyms locked in</span>
+        </div>
+      </main>
+    </div>`
+}
+
+function renderFinalLockedWaiting(snap, you) {
+  const f = snap.final
+  const submissions = you?.finalSubmissions || []
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Final · Both backronyms locked in</div>
+            <h1>You're all set</h1>
+            <p class="phase-sub">Your two final backronyms are locked. Waiting for the other finalist or for voting to open.</p>
+          </div>
+          ${timerBlock()}
+        </div>
+        <div class="final-challenge-preview">
+          ${(f.challenges || []).map(c => {
+            const own = submissions.find(s => s.challenge === c.index)
+            return `
+              <section class="panel final-challenge-card is-locked">
+                <div class="eyebrow">Challenge ${c.index} · ${esc(c.category)}</div>
+                <span class="letter-badge">${esc(c.letters.join(' '))}</span>
+                ${own ? `
+                  <p class="entry-text">${renderEntryText(own.text)}</p>
+                  <p class="submit-time">Submitted in <b>${esc(formatSubmitTime(own.elapsedMs))}</b></p>` : `
+                  <p class="hint">No backronym locked for this challenge.</p>`}
+              </section>`
+          }).join('')}
+        </div>
+        <div class="phase-foot">
+          <span class="stat">${f.entriesLocked} of ${f.entriesTotal} backronyms locked in</span>
         </div>
       </main>
     </div>`
@@ -1958,11 +2139,16 @@ function renderFinalSubmitWaiting(snap) {
 function renderSubmit(snap, you) {
   const isFinal = !!snap.final?.active
   if (isFinal && !you?.isFinalist) return renderFinalSubmitWaiting(snap)
+  if (isFinal && !you?.finalChallenge) return renderFinalLockedWaiting(snap, you)
+  const finalChallenge = isFinal ? you.finalChallenge : null
   const own = you?.submission
   const helpUsed = ui.helpUsed || !!you?.helpUsed
   const editing = !!own && !own.locked && ui.editingSubmission
   const showForm = !own || editing
   const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
+  const firstFinalEntry = isFinal && finalChallenge === 2
+    ? (you?.finalSubmissions || []).find(s => s.challenge === 1 && s.locked)
+    : null
   return `
     <div class="screen game-screen">
       ${topbarHtml(snap)}
@@ -1970,16 +2156,22 @@ function renderSubmit(snap, you) {
         <div class="phase-head">
           <div>
             <div class="eyebrow">${isFinal
-              ? `Final · Challenge ${snap.final.leg} of ${snap.final.totalLegs}`
+              ? `Final · Backronym ${finalChallenge} of 2`
               : `Round ${snap.round}${snap.suddenDeath ? ' · Sudden death' : ''}`}</div>
             <h1>${esc(snap.category)}</h1>
-            <p class="phase-sub">${isFinal ? 'Head-to-head final. Build your best backronym.' : 'Build a backronym with these letters.'}</p>
+            <p class="phase-sub">${isFinal
+              ? (finalChallenge === 1
+                ? 'Head-to-head final. Build your first backronym; locking in moves straight to backronym 2.'
+                : 'Backronym 1 is locked. Now build backronym 2 before the 90-second final timer runs out.')
+              : 'Build a backronym with these letters.'}</p>
           </div>
           ${timerBlock()}
         </div>
         <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
           ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
         </div>
+        ${firstFinalEntry ? `
+          <div class="locked-strip final-prev-lock"><span class="check-badge small">✓</span> Backronym 1 locked · ${esc(firstFinalEntry.text)}</div>` : ''}
         ${own && !editing ? `
           <section class="panel locked-card ${own.locked ? 'is-locked' : 'is-open'}">
             <div class="check-badge">✓</div>
@@ -1988,7 +2180,7 @@ function renderSubmit(snap, you) {
               <p class="entry-text large">${renderEntryText(own.text)}</p>
               <p class="submit-time">Submitted in <b>${esc(formatSubmitTime(own.elapsedMs))}</b></p>
               <p class="hint">${own.locked
-                ? (isFinal ? 'Your entry is final. The challenge ends once both finalists lock in.' : 'Your entry is final. The round ends early once everyone has locked in.')
+                ? (isFinal ? 'Your entry is final. Moving to the next backronym.' : 'Your entry is final. The round ends early once everyone has locked in.')
                 : 'You can still change it before locking. Editing updates your submission time.'}</p>
             </div>
           </section>
@@ -2018,7 +2210,9 @@ function renderSubmit(snap, you) {
             <button class="btn primary big" type="submit">Submit backronym</button>`}
           </form>` : ''}
         <div class="phase-foot">
-          <span class="stat">${snap.lockedCount} of ${snap.submitterCount} locked in · ${snap.submittedCount} submitted</span>
+          <span class="stat">${isFinal
+            ? `${snap.final.entriesLocked} of ${snap.final.entriesTotal} backronyms locked in`
+            : `${snap.lockedCount} of ${snap.submitterCount} locked in · ${snap.submittedCount} submitted`}</span>
           ${session.role === 'host' && !isFinal ? `
             <button class="btn ghost small" data-action="host-close-submit">Close submissions early</button>` : ''}
         </div>
@@ -2029,31 +2223,128 @@ function renderSubmit(snap, you) {
 function renderFinalVoteWaiting(snap, you) {
   const f = snap.final
   const names = f.finalists.map(p => p.name).join(' vs ')
-  const entries = snap.entries || []
+  const challenges = f.voteChallenges || []
   return `
     <div class="screen game-screen">
       ${topbarHtml(snap)}
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">Final · Challenge ${f.leg} of ${f.totalLegs} · Vote</div>
+            <div class="eyebrow">Final · Both challenges · Vote</div>
             <h1>The others are voting</h1>
-            <p class="phase-sub">${esc(names)} are the finalists. The remaining players are choosing the winner of this challenge.</p>
+            <p class="phase-sub">${esc(names)} are the finalists. The remaining players are choosing a winner for each challenge.</p>
           </div>
           ${timerBlock()}
         </div>
         <div class="locked-strip"><span class="check-badge small">✓</span> ${snap.votesIn} of ${snap.voterCount} votes in</div>
-        ${snap.cancelledCount ? `<div class="cancel-notice">${snap.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
+        ${displayFinalVoteChallenges(challenges)}
+        <div class="phase-foot">
+          <span class="stat">${snap.votesIn} of ${snap.voterCount} voted</span>
+        </div>
+      </main>
+    </div>`
+}
+
+function displayFinalVoteChallenges(challenges) {
+  return `<div class="final-vote-list">${challenges.map(c => `
+    <section class="final-vote-block">
+      <div class="final-vote-head">
+        <div>
+          <div class="eyebrow">Challenge ${c.index} · ${esc(c.category)}</div>
+          <div class="letter-badge">${esc(c.letters.join(' '))}</div>
+        </div>
+      </div>
+      ${c.cancelledCount ? `<div class="cancel-notice">${c.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
+      ${c.entries.length === 0 ? `
+        <div class="entry-card"><p class="entry-text">No valid entries for this challenge.</p></div>` :
+        c.entries.length === 1 ? `
+        <article class="entry-card">
+          <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic challenge win</span></div>
+          <p class="entry-text">${renderEntryText(c.entries[0].text)}</p>
+        </article>` : `
         <div class="entry-list">
-          ${entries.map((entry, index) => `
-            <article class="entry-card ${entry.id === you?.ownEntryId ? 'own' : ''}">
-              <div class="entry-top">
-                <span class="entry-index">Entry ${index + 1}</span>
-                ${entry.id === you?.ownEntryId ? '<span class="tag">Your entry</span>' : ''}
-              </div>
+          ${c.entries.map((entry, index) => `
+            <article class="entry-card">
+              <div class="entry-top"><span class="entry-index">Entry ${index + 1}</span></div>
               <p class="entry-text">${renderEntryText(entry.text)}</p>
             </article>`).join('')}
+        </div>`}
+    </section>`).join('')}</div>`
+}
+
+function renderFinalVote(snap, you) {
+  const f = snap.final
+  const challenges = f.voteChallenges || []
+  const ballot = you?.ballot || null
+  const picks = ballot?.picks || ui.finalPicks || {}
+  const required = challenges.filter(c => c.entries.length >= 2)
+  const complete = required.length > 0 && required.every(c =>
+    picks[c.index] && c.entries.some(e => e.id === picks[c.index])
+  )
+  const missing = required.filter(c => !picks[c.index] || !c.entries.some(e => e.id === picks[c.index]))
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Final · Both challenges · Anonymous vote</div>
+            <h1>${ballot ? 'Votes locked in' : 'Pick a winner for each challenge'}</h1>
+            <p class="phase-sub">${ballot
+              ? 'Waiting for the other players to finish.'
+              : 'Choose one backronym to win each challenge. Only the remaining players can vote.'}</p>
+          </div>
+          ${timerBlock()}
         </div>
+        ${ballot ? `
+          <div class="locked-strip"><span class="check-badge small">✓</span> Ballot submitted · ${snap.votesIn} vote${snap.votesIn === 1 ? '' : 's'} in</div>` : ''}
+        <div class="final-vote-list">
+          ${challenges.map(c => `
+            <section class="final-vote-block">
+              <div class="final-vote-head">
+                <div>
+                  <div class="eyebrow">Challenge ${c.index} · ${esc(c.category)}</div>
+                  <div class="letter-badge">${esc(c.letters.join(' '))}</div>
+                </div>
+                ${c.entries.length >= 2 ? `<span class="chip soft">${picks[c.index] ? 'Picked' : 'Pick one'}</span>` : ''}
+              </div>
+              ${c.cancelledCount ? `<div class="cancel-notice">${c.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
+              ${c.entries.length === 0 ? `
+                <div class="entry-card"><p class="entry-text">No valid entries for this challenge.</p></div>` :
+                c.entries.length === 1 ? `
+                <article class="entry-card">
+                  <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic challenge win</span></div>
+                  <p class="entry-text">${renderEntryText(c.entries[0].text)}</p>
+                </article>` : `
+                <div class="entry-list">
+                  ${c.entries.map((entry, index) => {
+                    const picked = picks[c.index] === entry.id
+                    return `
+                      <article class="entry-card vote-card ${picked ? 'picked-first' : ''}">
+                        <div class="entry-top">
+                          <span class="entry-index">Option ${index + 1}</span>
+                        </div>
+                        <p class="entry-text">${renderEntryText(entry.text)}</p>
+                        <div class="vote-actions">
+                          <button class="vote-btn first ${picked ? 'active' : ''}" data-action="pick-final-vote" data-value="${esc(entry.id)}" data-slot="${c.index}"
+                            ${ballot ? 'disabled' : ''} aria-pressed="${picked}">
+                            <span>${picked ? '✓ Picked' : 'Pick winner'}</span>
+                          </button>
+                        </div>
+                      </article>`
+                  }).join('')}
+                </div>`}
+            </section>`).join('')}
+        </div>
+        ${!ballot ? `
+          <div class="vote-submit">
+            <p class="hint center">${missing.length === 0
+              ? 'Ready. Your picks are locked once you submit.'
+              : missing.length === required.length
+                ? 'Pick a winner for each challenge.'
+                : `Still choose a winner for Challenge ${missing[0].index}.`}</p>
+            <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>Lock in my votes</button>
+          </div>` : ''}
         <div class="phase-foot">
           <span class="stat">${snap.votesIn} of ${snap.voterCount} voted</span>
         </div>
@@ -2063,7 +2354,7 @@ function renderFinalVoteWaiting(snap, you) {
 
 function renderVote(snap, you) {
   const isFinal = !!snap.final?.active
-  if (isFinal && !you?.canFinalVote) return renderFinalVoteWaiting(snap, you)
+  if (isFinal) return you?.canFinalVote ? renderFinalVote(snap, you) : renderFinalVoteWaiting(snap, you)
   const entries = snap.entries || []
   const firstOnly = entries.length <= 2
   const own = you?.ownEntryId || null
@@ -2077,17 +2368,13 @@ function renderVote(snap, you) {
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">${isFinal
-              ? `Final · Challenge ${snap.final.leg} of ${snap.final.totalLegs} · Anonymous vote`
-              : `Round ${snap.round} · Anonymous vote`}</div>
-            <h1>${ballot ? 'Votes locked in' : isFinal ? 'Pick the challenge winner' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
+            <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
+            <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
             <p class="phase-sub">${ballot
               ? 'Waiting for the other players to finish.'
-              : isFinal
-                ? 'Choose the backronym you want to win this final challenge. Only the remaining players can vote.'
-                : firstOnly
-                  ? 'Two entries this round, so choose a 1st favourite only. You cannot vote for your own entry.'
-                  : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
+              : firstOnly
+                ? 'Two entries this round, so choose a 1st favourite only. You cannot vote for your own entry.'
+                : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
           </div>
           ${timerBlock()}
         </div>
@@ -2155,57 +2442,6 @@ function finalTallyHtml(final, highlightId = null) {
             <span class="final-tally-legs">${wins} challenge win${wins === 1 ? '' : 's'}</span>
           </div>`
       }).join('')}
-    </div>`
-}
-
-function renderFinalLegResults(snap) {
-  const f = snap.final
-  const leg = f?.lastLeg || f?.results?.[f?.results?.length - 1]
-  if (!f || !leg) return ''
-  const winnerEntry = leg.entries.find(e => e.winner)
-  const winnerName = leg.legWinnerId ? finalistName(f, leg.legWinnerId) : null
-  return `
-    <div class="screen game-screen">
-      ${topbarHtml(snap)}
-      <main class="phase">
-        <div class="phase-head">
-          <div>
-            <div class="eyebrow">Final · Challenge ${leg.leg} of ${f.totalLegs} results · ${esc(leg.category)}</div>
-            <h1>${winnerName ? `${esc(winnerName)} wins the challenge` : 'Challenge tied'}</h1>
-            <p class="phase-sub">${leg.ballots ? `${leg.ballots} vote${leg.ballots === 1 ? '' : 's'} from the remaining players.` : 'No votes were cast for this challenge.'}</p>
-          </div>
-          <span class="letter-badge">${esc((leg.letters || []).join(' '))}</span>
-        </div>
-        ${leg.cancelledCount ? `<div class="cancel-notice">${leg.cancelledCount} identical entries cancelled each other out and could not receive votes.</div>` : ''}
-        ${winnerEntry ? `
-          <section class="winner-banner">
-            <div class="crown" aria-hidden="true">★</div>
-            <div class="eyebrow">Challenge winner · ${esc(winnerName)}</div>
-            <p class="entry-text xlarge">${renderEntryText(winnerEntry.text)}</p>
-            <div class="winner-bonus">${winnerEntry.votes} vote${winnerEntry.votes === 1 ? '' : 's'}</div>
-          </section>` : ''}
-        <div class="entry-list result-list">
-          ${leg.entries.map((entry, index) => `
-            <article class="entry-card result-card ${entry.winner ? 'is-winner' : ''}">
-              <div class="entry-top">
-                <span class="entry-index">Entry ${index + 1} · ${esc(finalistName(f, entry.playerId))}</span>
-                ${entry.winner ? '<span class="tag gold">Challenge winner</span>' : ''}
-              </div>
-              <p class="entry-text">${renderEntryText(entry.text)}</p>
-              <div class="score-chips"><span>${entry.votes} vote${entry.votes === 1 ? '' : 's'}</span></div>
-              <div class="result-total"><b>${entry.votes}</b> vote${entry.votes === 1 ? '' : 's'}</div>
-            </article>`).join('')}
-        </div>
-        <section class="panel standings-panel final-showdown-panel">
-          <div class="panel-head"><div><div class="eyebrow">Final showdown</div><h2>After challenge ${leg.leg}</h2></div></div>
-          ${finalTallyHtml(f)}
-        </section>
-        <div class="host-controls">
-          ${session.role === 'host'
-            ? `<button class="btn primary big" data-action="host-continue">Start challenge ${f.leg + 1}</button>`
-            : `<div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to start challenge ${f.leg + 1}</div>`}
-        </div>
-      </main>
     </div>`
 }
 
@@ -2352,47 +2588,65 @@ function render() {
     const snap = session.snap
     if (!snap) { renderConnecting(); return }
   }
-  const snap = session.snap
+  const snap = currentSnap()
   if (!snap) { renderConnecting(); return }
 
-  const phaseKey = `${snap.round}:${snap.phase}:${snap.final?.leg || 0}`
+  const phaseKey = `${snap.round}:${snap.phase}:${snap.final?.active ? 'final' : 'round'}`
   if (snap.phase === 'lobby') stopMusic()
-  else startMusic()
+  else startMusic(snap.final?.active ? 'final_music' : 'music')
   if (phaseKey !== audioPhaseKey) {
     const prevAudioKey = audioPhaseKey
     audioPhaseKey = phaseKey
     if (prevAudioKey) {
       if (snap.phase === 'vote') {
         playCue('reveal')
-      } else if (snap.phase === 'results') {
-        if (snap.final?.active) {
-          if (snap.final.lastLeg?.legWinnerId) playCue('round_win')
-        } else if (snap.roundResult && !snap.roundResult.skipped && snap.roundResult.winnerEntryId) {
-          playCue('round_win')
-        }
       } else if (snap.phase === 'gameover') {
         playCue('game_win')
         duckMusic(4200)
       }
     }
   }
+  if (snap.phase === 'results' && !snap.final?.active) {
+    const winKey = `${snap.round}:results`
+    const hasWinner = snap.roundResult && !snap.roundResult.skipped && snap.roundResult.winnerEntryId
+    if (hasWinner && lastRoundCueKey !== winKey) {
+      lastRoundCueKey = winKey
+      playCue('round_win')
+    }
+  }
   if (phaseKey !== lastPhaseKey) {
     lastPhaseKey = phaseKey
     ui.voteFirst = null
     ui.voteSecond = null
+    ui.finalPicks = {}
     ui.editingSubmission = false
     ui.draft = ''
+    ui.helpOpen = false
+    ui.helpWords = []
+    ui.helpUsed = false
   }
 
   const you = currentYou()
+  const viewerFinalChallenge = you?.finalChallenge || null
+  if (viewerFinalChallenge !== lastFinalChallenge) {
+    lastFinalChallenge = viewerFinalChallenge
+    if (snap.phase === 'submit' && snap.final?.active) {
+      ui.draft = ''
+      ui.editingSubmission = false
+      ui.helpOpen = false
+      ui.helpWords = []
+    }
+  }
   const key = [
     session.role,
     snap.version,
     snap.phase,
     snap.round,
-    snap.final?.leg || '',
-    snap.final?.lastLeg?.leg || '',
+    snap.final?.active ? 'final' : '',
+    snap.final?.entriesLocked ?? '',
     snap.final?.winnerId || '',
+    you?.finalChallenge ?? '',
+    (you?.finalSubmissions || []).map(s => `${s.challenge}:${s.locked ? 1 : 0}`).join(','),
     you?.ownEntryId || '',
     you?.submission?.id || '',
     you?.submission?.elapsedMs ?? '',
@@ -2400,9 +2654,12 @@ function render() {
     ui.editingSubmission ? 'editing' : '',
     you?.ballot?.first || '',
     you?.ballot?.second || '',
+    you?.ballot?.picks ? Object.entries(you.ballot.picks).map(([k, v]) => k + '=' + v).join(',') : '',
     (you?.categoryOffers || []).join(','),
     ui.voteFirst || '',
     ui.voteSecond || '',
+    ui.finalPicks[1] || '',
+    ui.finalPicks[2] || '',
     session.role === 'host' ? (session.connected ? 'live' : 'wait') : '',
     session.role === 'player' ? (session.joinSlow ? 'slow' : 'ok') : ''
   ].join('|')
@@ -2414,11 +2671,27 @@ function render() {
   else if (snap.phase === 'category_pick') html = renderCategoryPick(snap, you)
   else if (snap.phase === 'submit') html = renderSubmit(snap, you)
   else if (snap.phase === 'vote') html = renderVote(snap, you)
-  else if (snap.phase === 'results') html = snap.final?.active ? renderFinalLegResults(snap) : renderResults(snap)
+  else if (snap.phase === 'results') html = renderResults(snap)
   else if (snap.phase === 'gameover') html = renderGameOver(snap)
   else html = renderConnecting()
 
+  const activeInput = document.activeElement && document.activeElement.id === 'entry-input'
+    ? document.activeElement
+    : null
+  const focusState = activeInput
+    ? { start: activeInput.selectionStart, end: activeInput.selectionEnd }
+    : null
   app.innerHTML = html
+  if (focusState) {
+    const input = document.getElementById('entry-input')
+    if (input) {
+      input.value = ui.draft
+      input.focus({ preventScroll: true })
+      try {
+        if (typeof focusState.start === 'number') input.setSelectionRange(focusState.start, focusState.end)
+      } catch (e) {}
+    }
+  }
   requestAnimationFrame(afterRender)
   updateDynamic()
 }
@@ -2445,7 +2718,7 @@ function updateDynamic() {
   const remaining = remainingForView()
   const timer = document.querySelector('[data-timer]')
   if (!timer) return
-  tickCountdown(`${snap.round}:${snap.phase}:${snap.final?.leg || 0}`, remaining)
+  tickCountdown(`${snap.round}:${snap.phase}:${snap.final?.active ? 'final' : 'round'}`, remaining)
   const total = phaseTotal(snap)
   const seconds = Math.max(0, Math.ceil(remaining / 1000))
   const num = timer.querySelector('[data-time-num]')
@@ -2485,6 +2758,18 @@ function pickVote(entryId, slot) {
   render()
 }
 
+function pickFinalVote(entryId, challengeIndex) {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'vote' || !snap.final?.active) return
+  if (currentYou()?.ballot) return
+  const challenge = (snap.final.voteChallenges || []).find(c => String(c.index) === String(challengeIndex))
+  if (!challenge || challenge.entries.length < 2) return
+  if (!challenge.entries.some(e => e.id === entryId)) return
+  const index = Number(challenge.index)
+  ui.finalPicks[index] = ui.finalPicks[index] === entryId ? null : entryId
+  render()
+}
+
 function handleAction(action, value, extra) {
   if (!action) return
   switch (action) {
@@ -2512,6 +2797,7 @@ function handleAction(action, value, extra) {
       if (session?.role === 'host') playAgain()
       return
     case 'pick-vote': return pickVote(value, extra)
+    case 'pick-final-vote': return pickFinalVote(value, extra)
     case 'cast-vote': return submitMyBallot()
   }
 }

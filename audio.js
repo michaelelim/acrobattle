@@ -17,6 +17,8 @@ let initialized = false
 let unlocked = false
 let musicSource = null
 let wantMusic = false
+let desiredTrack = 'music'
+let currentTrack = 'music'
 let duckTimer = null
 let lastTick = { key: '', second: null }
 
@@ -52,12 +54,16 @@ async function loadLibrary() {
     const manifestRes = await fetch(new URL(MANIFEST_PATH, import.meta.url))
     if (!manifestRes.ok) throw new Error('manifest ' + manifestRes.status)
     const manifest = await manifestRes.json()
-    await Promise.all(Object.entries(manifest).map(async ([key, file]) => {
-      const res = await fetch(new URL(AUDIO_DIR + file, import.meta.url))
-      if (!res.ok) throw new Error(file + ' ' + res.status)
-      const data = await res.arrayBuffer()
-      buffers.set(key, await decodeBuffer(data))
-    }))
+    for (const [key, file] of Object.entries(manifest)) {
+      try {
+        const res = await fetch(new URL(AUDIO_DIR + file, import.meta.url))
+        if (!res.ok) throw new Error(file + ' ' + res.status)
+        const data = await res.arrayBuffer()
+        buffers.set(key, await decodeBuffer(data))
+      } catch (err) {
+        console.warn('Acrophone audio file failed to load: ' + key, err)
+      }
+    }
   } catch (err) {
     console.warn('Acrophone audio failed to load', err)
   }
@@ -157,7 +163,8 @@ function stopSource() {
 
 function maybeStartMusic() {
   if (!wantMusic || !ctx || !musicGain || muted || !musicEnabled || musicSource) return
-  const buffer = buffers.get('music')
+  const track = buffers.has(desiredTrack) ? desiredTrack : 'music'
+  const buffer = buffers.get(track)
   if (!buffer) return
   if (ctx.state === 'suspended') return
   try {
@@ -169,11 +176,17 @@ function maybeStartMusic() {
     musicGain.gain.setValueAtTime(MUSIC_LEVEL, ctx.currentTime)
     src.start(0)
     musicSource = src
+    currentTrack = track
   } catch (e) {}
 }
 
-export function startMusic() {
+export function startMusic(track = 'music') {
   wantMusic = true
+  const next = track === 'final_music' ? 'final_music' : 'music'
+  if (desiredTrack !== next) {
+    desiredTrack = next
+    if (musicSource && currentTrack !== next) stopSource()
+  }
   maybeStartMusic()
 }
 
@@ -269,6 +282,8 @@ export function getAudioStatus() {
     musicPref,
     wantMusic,
     musicPlaying: !!musicSource,
+    desiredTrack,
+    currentTrack,
     loaded: Array.from(buffers.keys()).sort(),
     tick: { ...lastTick }
   }

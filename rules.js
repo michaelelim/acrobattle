@@ -4,6 +4,7 @@ export const MAX_PLAYERS = 10
 export const SUBMIT_MS = 60000
 export const EXTRA_LETTER_MS = 10000
 export const VOTE_MS = 60000
+export const FINAL_SUBMIT_MS = 90000
 export const CATEGORY_PICK_MS = 20000
 export const TARGET_SCORE = 30
 export const MIN_ENTRIES = 3
@@ -12,6 +13,7 @@ export const CATEGORY_OFFERS = 3
 
 // 3, 4, 5, 4, 3, 4, 5, 4...
 export const LETTER_CYCLE = [3, 4, 5, 4]
+export const LETTER_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWYZ'
 
 export function letterCountForRound(round) {
   const n = Math.max(1, Number(round) || 1)
@@ -35,7 +37,7 @@ export function shuffle(items, rng = Math.random) {
 export function randomLetters(count, rng = Math.random) {
   const out = []
   for (let i = 0; i < count; i++) {
-    out.push(String.fromCharCode(65 + Math.floor(rng() * 26)))
+    out.push(LETTER_POOL[Math.floor(rng() * LETTER_POOL.length)])
   }
   return out
 }
