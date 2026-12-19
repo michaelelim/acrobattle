@@ -20,17 +20,18 @@ let wantMusic = false
 let duckTimer = null
 let lastTick = { key: '', second: null }
 
-let muted = loadBool(MUTE_KEY, false)
-let musicEnabled = loadBool(MUSIC_KEY, true)
-
-function loadBool(key, fallback) {
+function loadPref(key) {
   try {
     const raw = localStorage.getItem(key)
     if (raw === '1') return true
     if (raw === '0') return false
   } catch (e) {}
-  return fallback
+  return null
 }
+
+let muted = loadPref(MUTE_KEY) === true
+let musicPref = loadPref(MUSIC_KEY)
+let musicEnabled = musicPref === null ? true : musicPref
 
 function saveBool(key, value) {
   try { localStorage.setItem(key, value ? '1' : '0') } catch (e) {}
@@ -218,8 +219,19 @@ export function toggleMute() {
   }
 }
 
+export function configureMusicForRole(isHost) {
+  if (musicPref !== null) return
+  const next = !!isHost
+  if (musicEnabled === next) return
+  musicEnabled = next
+  updateControls()
+  if (!next) stopSource()
+  else if (wantMusic) maybeStartMusic()
+}
+
 export function toggleMusic() {
   musicEnabled = !musicEnabled
+  musicPref = musicEnabled
   saveBool(MUSIC_KEY, musicEnabled)
   updateControls()
   if (musicEnabled) {
@@ -254,6 +266,7 @@ export function getAudioStatus() {
     unlocked,
     muted,
     musicEnabled,
+    musicPref,
     wantMusic,
     musicPlaying: !!musicSource,
     loaded: Array.from(buffers.keys()).sort(),

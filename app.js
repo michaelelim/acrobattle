@@ -7,7 +7,7 @@ import {
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
 } from './rules.js'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
-import { initAudio, unlockAudio, playCue, startMusic, stopMusic, duckMusic, tickCountdown } from './audio.js'
+import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js'
 
 const app = document.getElementById('app')
 const toastEl = document.getElementById('toast')
@@ -159,6 +159,7 @@ function resetRoundUi() {
 /* ------------------------------------------------------------------ */
 
 function renderHome() {
+  configureMusicForRole(true)
   stopMusic()
   audioPhaseKey = ''
   lastRenderKey = 'home'
@@ -2344,6 +2345,7 @@ function renderGameOver(snap) {
 
 function render() {
   if (!session) { renderHome(); return }
+  configureMusicForRole(session.role === 'host')
   if (session.role === 'player') {
     if (session.full) { stopMusic(); audioPhaseKey = ''; renderFull(); return }
     if (session.hostGone) { stopMusic(); audioPhaseKey = ''; renderHostGone(); return }
