@@ -1,5 +1,6 @@
 import qrcode from './vendor/qrcode.mjs'
 import { CATEGORIES } from './categories.js'
+import { WORD_IDEAS } from './words.js'
 import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, CATEGORY_PICK_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
@@ -24,7 +25,9 @@ let lastPhaseKey = ''
 const ui = {
   draft: '',
   voteFirst: null,
-  voteSecond: null
+  voteSecond: null,
+  helpOpen: false,
+  helpWords: []
 }
 
 const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
@@ -131,6 +134,8 @@ function resetRoundUi() {
   ui.draft = ''
   ui.voteFirst = null
   ui.voteSecond = null
+  ui.helpOpen = false
+  ui.helpWords = []
 }
 
 /* ------------------------------------------------------------------ */
@@ -662,6 +667,18 @@ function pickCategoryAction(category) {
   else session.net.sendIntent({ type: 'pick-category', category }, snap.hostId)
 }
 
+function applyHelpUse(playerId) {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'submit') return
+  const player = state.players[playerId]
+  if (!player) return
+  state.scores[playerId] = (state.scores[playerId] || 0) - 1
+  state.version += 1
+  lastRenderKey = ''
+  broadcast(true)
+}
+
 function applyHostSubmit(playerId, text) {
   if (!session || session.role !== 'host') return
   const state = session.state
@@ -1028,6 +1045,12 @@ function hostIntent(rawPeerId, msg) {
     lastRenderKey = ''
     sendPrivateToAll()
     broadcast(true)
+  } else if (msg.type === 'help') {
+    if (state.phase !== 'submit') return
+    const player = state.players[peerId]
+    if (!player) return
+    player.lastSeen = Date.now()
+    applyHelpUse(peerId)
   } else if (msg.type === 'submit') {
     if (state.phase !== 'submit') return
     const player = state.players[peerId]
@@ -1465,6 +1488,61 @@ function renderCategoryPick(snap, you) {
     </div>`
 }
 
+function toggleSubmitHelp() {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'submit') return
+  if (currentYou()?.submission) return
+  if (ui.helpOpen) {
+    ui.helpOpen = false
+    ui.helpWords = []
+    lastRenderKey = ''
+    render()
+    return
+  }
+  ui.helpOpen = true
+  const seen = new Set()
+  ui.helpWords = []
+  for (const raw of snap.letters || []) {
+    const letter = String(raw).toUpperCase()
+    if (seen.has(letter)) continue
+    seen.add(letter)
+    const pool = WORD_IDEAS[letter] || []
+    ui.helpWords.push({ letter, words: shuffle(pool).slice(0, 3) })
+  }
+  // Opening the ideas panel costs one point, charged by the host.
+  if (session.role === 'host') {
+    applyHelpUse(session.selfId)
+  } else {
+    session.net.sendIntent({ type: 'help' }, snap.hostId)
+    lastRenderKey = ''
+    render()
+  }
+}
+
+function renderSubmitHelp() {
+  if (!ui.helpOpen || !ui.helpWords.length) return ''
+  return `
+    <section class="panel help-panel">
+      <div class="help-head">
+        <div>
+          <div class="eyebrow">Word ideas</div>
+          <h2>Three funny words per letter</h2>
+        </div>
+        <button class="btn ghost small" data-action="toggle-submit-help">Close</button>
+      </div>
+      <div class="help-rows">
+        ${ui.helpWords.map(group => `
+          <div class="help-row">
+            <span class="help-letter">${esc(group.letter)}</span>
+            <div class="help-words">
+              ${group.words.map(word => `<span class="help-word">${esc(word)}</span>`).join('')}
+            </div>
+          </div>`).join('')}
+      </div>
+      <p class="hint">This cost you 1 point. Random ideas each time you open it; use them or invent your own.</p>
+    </section>`
+}
+
 function renderSubmit(snap, you) {
   const own = you?.submission
   const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
@@ -1493,6 +1571,10 @@ function renderSubmit(snap, you) {
             </div>
           </section>`
         : `
+          <div class="submit-help-bar">
+            <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}">${ui.helpOpen ? 'Hide word ideas' : 'Need ideas? (−1 pt)'}</button>
+          </div>
+          ${renderSubmitHelp()}
           <form class="entry-form" data-form="submit-entry" autocomplete="off">
             <label class="sr-only" for="entry-input">Your backronym</label>
             <input id="entry-input" name="entry" type="text" maxlength="80" autocapitalize="words" spellcheck="false"
@@ -1807,6 +1889,7 @@ function handleAction(action, value, extra) {
     case 'show-qr': return showQrFull()
     case 'start-game': return hostStartGame()
     case 'pick-category': return pickCategoryAction(value)
+    case 'toggle-submit-help': return toggleSubmitHelp()
     case 'host-close-submit':
       if (session?.role === 'host') closeSubmit()
       return
