@@ -3,7 +3,7 @@
 export const MAX_PLAYERS = 10
 export const SUBMIT_MS = 60000
 export const EXTRA_LETTER_MS = 10000
-export const VOTE_MS = 30000
+export const VOTE_MS = 60000
 export const CATEGORY_PICK_MS = 20000
 export const TARGET_SCORE = 30
 export const MIN_ENTRIES = 3

@@ -5,7 +5,7 @@ import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, CATEGORY_PICK_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
-} from './rules.js'
+} from './rules.js?v=3'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
 import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js'
 
