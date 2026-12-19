@@ -450,18 +450,22 @@ function standingsFor(state) {
   )
 }
 
-function publicRoundResult(rr) {
+function publicRoundResult(rr, state = null) {
   if (!rr) return null
   const cancelledCount = rr.cancelledCount || 0
   if (rr.skipped) {
     return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount }
   }
+  const winnerName = rr.winnerPlayerId
+    ? (state?.players?.[rr.winnerPlayerId]?.name || state?.knownNames?.[rr.winnerPlayerId] || 'Player')
+    : null
   return {
     skipped: false,
     winnerBonus: rr.winnerBonus,
     ballots: rr.ballots,
     cancelledCount,
     winnerEntryId: rr.winnerEntryId,
+    winnerName,
     entries: (rr.entries || []).map(e => ({
       id: e.id,
       text: e.text,
@@ -608,7 +612,7 @@ function snapshotFor(viewerId) {
     chooserName: state.phase === 'category_pick'
       ? (state.players[state.chooserId]?.name || state.knownNames[state.chooserId] || 'Host')
       : null,
-    roundResult: state.phase === 'results' && !finalActive ? publicRoundResult(state.roundResult) : null,
+    roundResult: state.phase === 'results' && !finalActive ? publicRoundResult(state.roundResult, state) : null,
     final: finalActive ? {
       active: true,
       intro: !!state.final.intro,
@@ -2540,6 +2544,7 @@ function renderResults(snap) {
           <div>
             <div class="eyebrow">Round ${snap.round} results · ${esc(snap.category || '')}</div>
             <h1>${autoWin ? 'Automatic round win' : winner ? 'Best backronym' : 'No votes cast'}</h1>
+            ${winner ? `<p class="round-winner-name">by <strong>${esc(rr.winnerName || 'Player')}</strong></p>` : ''}
             <p class="phase-sub">${autoWin
               ? 'Only one valid backronym remained, so it wins the round.'
               : snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
@@ -2550,7 +2555,7 @@ function renderResults(snap) {
         ${winner ? `
           <section class="winner-banner">
             <div class="crown" aria-hidden="true">★</div>
-            <div class="eyebrow">Round winner · anonymously</div>
+            <div class="eyebrow">Round winner · ${esc(rr.winnerName || 'Player')}</div>
             <p class="entry-text xlarge">${renderEntryText(winner.text)}</p>
             <div class="winner-bonus">+${rr.winnerBonus} round bonus</div>
           </section>` : ''}

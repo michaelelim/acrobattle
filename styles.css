@@ -1006,3 +1006,11 @@ h1, h2, h3, p { margin-top: 0; }
   .finalist-name { font-size: 1.05rem; }
   .vs-badge { width: 34px; height: 34px; font-size: .72rem; }
 }
+
+.round-winner-name {
+  margin: -4px 0 10px;
+  color: #c8c2d9;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+.round-winner-name strong { color: var(--lime); font-weight: 900; }
