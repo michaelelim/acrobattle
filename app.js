@@ -1696,7 +1696,7 @@ function renderSubmit(snap, you) {
             <button class="btn primary big" type="submit">Submit backronym</button>`}
           </form>` : ''}
         <div class="phase-foot">
-          <span class="stat">${snap.submittedCount} of ${snap.connectedCount} submitted · ${snap.lockedCount} locked in</span>
+          <span class="stat">${snap.lockedCount} of ${snap.connectedCount} locked in · ${snap.submittedCount} submitted</span>
           ${session.role === 'host' ? `
             <button class="btn ghost small" data-action="host-close-submit">Close submissions early</button>` : ''}
         </div>
