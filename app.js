@@ -747,7 +747,7 @@ function drawCategoryOffers(state) {
   }
   const offers = shuffle(available).slice(0, Math.min(CATEGORY_OFFERS, available.length))
   if (offers.length >= 2 && Math.random() < RANDOM_OFFER_CHANCE) {
-    offers[Math.floor(Math.random() * offers.length)] = 'Random'
+    offers[Math.floor(Math.random() * offers.length)] = 'Anything'
   }
   return shuffle(offers)
 }
@@ -802,7 +802,7 @@ function beginCategoryPick() {
 function pickCategoryAs(category) {
   const state = session.state
   state.category = category
-  if (category !== 'Random' && !state.usedCategories.includes(category)) state.usedCategories.push(category)
+  if (category !== 'Anything' && !state.usedCategories.includes(category)) state.usedCategories.push(category)
   state.lastCategory = category
   state.letters = randomLetters(letterCountForRound(state.round))
   state.phase = 'submit'
@@ -1233,7 +1233,7 @@ function startFinalChallenges() {
   const challenges = []
   for (let index = 1; index <= 2; index++) {
     let category = drawCategoryOffers(state)[0]
-    if (category === 'Random') category = randomUnusedCategory(state)
+    if (category === 'Anything') category = randomUnusedCategory(state)
     if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
     state.lastCategory = category
     const letters = randomLetters(letterCountForRound((state.round || 0) + index))
@@ -2241,8 +2241,8 @@ function renderSubmit(snap, you) {
               ? (finalChallenge === 1
                 ? 'Head-to-head final. Build your first backronym; locking in moves straight to backronym 2.'
                 : 'Backronym 1 is locked. Now build backronym 2 before the 90-second final timer runs out.')
-              : snap.category === 'Random'
-                ? 'Random category — write whatever you like, using these letters.'
+              : snap.category === 'Anything'
+                ? 'Anything goes — write whatever you like, using these letters.'
                 : 'Build a backronym with these letters.'}</p>
           </div>
           ${timerBlock()}
