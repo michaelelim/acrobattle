@@ -467,6 +467,17 @@ h1, h2, h3, p { margin-top: 0; }
   box-shadow: 0 5px 0 rgba(0, 0, 0, .2);
 }
 .check-badge.small { width: 26px; height: 26px; font-size: .95rem; box-shadow: none; }
+.submit-time { margin: 8px 0 6px; font-size: .95rem; font-weight: 700; color: var(--paper); }
+.submit-time b { color: var(--lime); font-weight: 850; }
+.submitted-actions {
+  max-width: 680px; margin: 16px auto 0;
+  display: flex; justify-content: center; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.submitted-actions .btn { min-width: 170px; }
+.submitted-actions.editing-note { margin: 4px auto 12px; }
+.edit-actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: stretch; }
+.edit-actions .btn.primary { flex: 1 1 200px; }
+.edit-actions .btn.ghost { flex: 0 0 auto; }
 .locked-copy .eyebrow { color: var(--lime); opacity: .95; }
 .entry-text {
   margin: 0;
@@ -729,6 +740,8 @@ h1, h2, h3, p { margin-top: 0; }
   }
   .letter-tile { border-radius: 18px; }
   .locked-card { flex-direction: column; text-align: center; gap: 14px; padding: 20px; }
+  .submitted-actions { flex-direction: column; }
+  .submitted-actions .btn { width: 100%; }
   .entry-card { padding: 15px 15px; border-radius: 19px; }
   .host-controls .btn.big { width: 100%; min-width: 0; }
   .phase-foot { justify-content: center; text-align: center; }

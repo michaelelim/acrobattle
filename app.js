@@ -28,7 +28,8 @@ const ui = {
   voteSecond: null,
   helpOpen: false,
   helpWords: [],
-  helpUsed: false
+  helpUsed: false,
+  editingSubmission: false
 }
 
 const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
@@ -131,6 +132,16 @@ function remainingForView() {
   return Math.max(0, base - elapsed)
 }
 
+function formatSubmitTime(ms) {
+  return (Math.max(0, Number(ms) || 0) / 1000).toFixed(1) + 's'
+}
+
+function submitElapsedMs(state, now = Date.now()) {
+  const total = submitMsForLetters(state.letters.length)
+  const start = (state.phaseDeadline || now) - total
+  return Math.max(0, Math.min(total, now - start))
+}
+
 function resetRoundUi() {
   ui.draft = ''
   ui.voteFirst = null
@@ -138,6 +149,7 @@ function resetRoundUi() {
   ui.helpOpen = false
   ui.helpWords = []
   ui.helpUsed = false
+  ui.editingSubmission = false
 }
 
 /* ------------------------------------------------------------------ */
@@ -459,7 +471,9 @@ function snapshotFor(viewerId) {
     const ballot = state.votes[viewerId] || null
     you = {
       ownEntryId: own ? own.id : null,
-      submission: state.phase === 'submit' && own ? { id: own.id, text: own.text } : null,
+      submission: state.phase === 'submit' && own
+        ? { id: own.id, text: own.text, elapsedMs: own.elapsedMs || 0, locked: !!own.locked }
+        : null,
       ballot: state.phase === 'vote' && ballot ? { first: ballot.first, second: ballot.second } : null,
       categoryOffers: state.phase === 'category_pick' && viewerId === state.chooserId
         ? state.categoryOffers.slice()
@@ -494,6 +508,7 @@ function snapshotFor(viewerId) {
     category: inGame ? state.category : null,
     letters: inGame ? state.letters.slice() : null,
     submittedCount: connectedIds.filter(id => state.submissions.some(s => s.playerId === id)).length,
+    lockedCount: connectedIds.filter(id => state.submissions.some(s => s.playerId === id && s.locked)).length,
     entryCount: state.submissions.length,
     entries: state.phase === 'vote' && state.publicEntries
       ? state.publicEntries.map(e => ({ id: e.id, text: e.text }))
@@ -688,42 +703,107 @@ function applyHelpUse(playerId) {
   broadcast(true)
 }
 
+function recordSubmission(state, playerId, rawText) {
+  if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
+  if (!state.players[playerId]) return { error: 'You are not in this room.' }
+  const now = Date.now()
+  if (now > state.phaseDeadline) return { error: 'Time is up for this round.' }
+  const existing = state.submissions.find(s => s.playerId === playerId)
+  if (existing?.locked) return { error: 'Your submission is locked in.' }
+  const valid = validateEntry(rawText, state.letters)
+  if (!valid.ok) return { error: valid.error }
+  if (existing) {
+    existing.text = valid.text
+    existing.seq = ++state.submitSeq
+    existing.receivedAt = now
+    existing.elapsedMs = submitElapsedMs(state, now)
+  } else {
+    state.submissions.push({
+      id: 'e' + (++state.entrySeq),
+      playerId,
+      text: valid.text,
+      seq: ++state.submitSeq,
+      receivedAt: now,
+      elapsedMs: submitElapsedMs(state, now),
+      locked: false
+    })
+  }
+  state.version += 1
+  return { ok: true }
+}
+
+function lockSubmission(state, playerId) {
+  if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
+  if (!state.players[playerId]) return { error: 'You are not in this room.' }
+  if (Date.now() > state.phaseDeadline) return { error: 'Time is up for this round.' }
+  const entry = state.submissions.find(s => s.playerId === playerId)
+  if (!entry) return { error: 'Submit a backronym before locking it in.' }
+  if (entry.locked) return { ok: true }
+  entry.locked = true
+  state.version += 1
+  return { ok: true }
+}
+
 function applyHostSubmit(playerId, text) {
   if (!session || session.role !== 'host') return
   const state = session.state
-  if (state.phase !== 'submit') return
-  if (!state.players[playerId]) return
-  if (state.submissions.some(s => s.playerId === playerId)) {
-    toast('You already submitted this round.')
-    return
-  }
-  if (Date.now() > state.phaseDeadline) {
-    toast('Time is up for this round.')
-    return
-  }
-  const valid = validateEntry(text, state.letters)
-  if (!valid.ok) { toast(valid.error); return }
-  const entry = {
-    id: 'e' + (++state.entrySeq),
-    playerId,
-    text: valid.text,
-    seq: ++state.submitSeq,
-    receivedAt: Date.now()
-  }
-  state.submissions.push(entry)
-  state.version += 1
+  const result = recordSubmission(state, playerId, text)
+  if (!result.ok) { toast(result.error); return }
   session.net.sendSnap(snapshotFor(playerId), playerId)
+  lastRenderKey = ''
+  broadcast(true)
+}
+
+function applyHostLock(playerId) {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  const result = lockSubmission(state, playerId)
+  if (!result.ok) { toast(result.error); return }
+  session.net.sendSnap(snapshotFor(playerId), playerId)
+  lastRenderKey = ''
   broadcast(true)
 }
 
 function submitMyEntry(raw) {
   const snap = currentSnap()
   if (!session || !snap || snap.phase !== 'submit') return
+  if (currentYou()?.submission?.locked) { toast('Your submission is locked in.'); return }
   const valid = validateEntry(raw, snap.letters)
   if (!valid.ok) { toast(valid.error); return }
   ui.draft = valid.text
+  ui.editingSubmission = false
   if (session.role === 'host') applyHostSubmit(session.selfId, valid.text)
-  else session.net.sendIntent({ type: 'submit', text: valid.text }, snap.hostId)
+  else {
+    session.net.sendIntent({ type: 'submit', text: valid.text }, snap.hostId)
+    lastRenderKey = ''
+    render()
+  }
+}
+
+function lockMySubmission() {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'submit') return
+  if (!currentYou()?.submission) { toast('Submit a backronym first.'); return }
+  if (currentYou()?.submission?.locked) return
+  if (session.role === 'host') applyHostLock(session.selfId)
+  else session.net.sendIntent({ type: 'lock' }, snap.hostId)
+}
+
+function startEditSubmission() {
+  const snap = currentSnap()
+  const own = currentYou()?.submission
+  if (!session || !snap || snap.phase !== 'submit' || !own || own.locked) return
+  ui.draft = own.text
+  ui.editingSubmission = true
+  lastRenderKey = ''
+  render()
+}
+
+function cancelEditSubmission() {
+  ui.editingSubmission = false
+  ui.draft = ''
+  lastRenderKey = ''
+  render()
 }
 
 function closeSubmit() {
@@ -934,10 +1014,10 @@ function playAgain() {
   broadcast(true)
 }
 
-function allConnectedSubmitted(state) {
+function allConnectedLocked(state) {
   const connected = Object.entries(state.players).filter(([, p]) => p.connected)
   if (!connected.length) return false
-  return connected.every(([id]) => state.submissions.some(s => s.playerId === id))
+  return connected.every(([id]) => state.submissions.some(s => s.playerId === id && s.locked))
 }
 
 function allConnectedVoted(state) {
@@ -963,7 +1043,7 @@ function hostTick() {
       broadcast()
     }
   } else if (state.phase === 'submit') {
-    if (now >= state.phaseDeadline || allConnectedSubmitted(state)) closeSubmit()
+    if (now >= state.phaseDeadline || allConnectedLocked(state)) closeSubmit()
     else broadcast()
   } else if (state.phase === 'vote') {
     if (now >= state.phaseDeadline || allConnectedVoted(state)) closeVote()
@@ -1066,28 +1146,24 @@ function hostIntent(rawPeerId, msg) {
     const player = state.players[peerId]
     if (!player) return
     player.lastSeen = Date.now()
-    if (state.submissions.some(s => s.playerId === peerId)) {
-      net.sendEvent({ kind: 'notice', message: 'You already submitted this round.' }, peerId)
+    const result = recordSubmission(state, peerId, msg.text)
+    if (!result.ok) {
+      net.sendEvent({ kind: 'notice', message: result.error }, peerId)
       return
     }
-    if (Date.now() > state.phaseDeadline) {
-      net.sendEvent({ kind: 'notice', message: 'Time is up for this round.' }, peerId)
+    net.sendSnap(snapshotFor(peerId), peerId)
+    lastRenderKey = ''
+    broadcast(true)
+  } else if (msg.type === 'lock') {
+    if (state.phase !== 'submit') return
+    const player = state.players[peerId]
+    if (!player) return
+    player.lastSeen = Date.now()
+    const result = lockSubmission(state, peerId)
+    if (!result.ok) {
+      net.sendEvent({ kind: 'notice', message: result.error }, peerId)
       return
     }
-    const valid = validateEntry(msg.text, state.letters)
-    if (!valid.ok) {
-      net.sendEvent({ kind: 'notice', message: valid.error }, peerId)
-      return
-    }
-    const entry = {
-      id: 'e' + (++state.entrySeq),
-      playerId: peerId,
-      text: valid.text,
-      seq: ++state.submitSeq,
-      receivedAt: Date.now()
-    }
-    state.submissions.push(entry)
-    state.version += 1
     net.sendSnap(snapshotFor(peerId), peerId)
     lastRenderKey = ''
     broadcast(true)
@@ -1221,9 +1297,15 @@ function applySnapshot(snap) {
   if (prev && (prev.round !== snap.round || prev.phase !== snap.phase)) {
     ui.voteFirst = null
     ui.voteSecond = null
+    ui.editingSubmission = false
     if (snap.phase === 'submit') ui.draft = ''
   }
-  if (prev && prev.round !== snap.round) session.you = null
+  if (prev && prev.round !== snap.round) {
+    session.you = null
+    ui.helpOpen = false
+    ui.helpWords = []
+    ui.helpUsed = false
+  }
   if (snap.you) session.you = snap.you
   const wasJoined = session.joined
   session.snap = snap
@@ -1558,6 +1640,8 @@ function renderSubmitHelp() {
 function renderSubmit(snap, you) {
   const own = you?.submission
   const helpUsed = ui.helpUsed || !!you?.helpUsed
+  const editing = !!own && !own.locked && ui.editingSubmission
+  const showForm = !own || editing
   const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
   return `
     <div class="screen game-screen">
@@ -1574,29 +1658,45 @@ function renderSubmit(snap, you) {
         <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
           ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
         </div>
-        ${own ? `
-          <section class="panel locked-card">
+        ${own && !editing ? `
+          <section class="panel locked-card ${own.locked ? 'is-locked' : 'is-open'}">
             <div class="check-badge">✓</div>
             <div class="locked-copy">
-              <div class="eyebrow">Submitted</div>
+              <div class="eyebrow">${own.locked ? 'Locked in' : 'Submitted'}</div>
               <p class="entry-text large">${renderEntryText(own.text)}</p>
-              <p class="hint">${snap.submittedCount} of ${snap.connectedCount} players are in. Voting starts as soon as everyone submits.</p>
+              <p class="submit-time">Submitted in <b>${esc(formatSubmitTime(own.elapsedMs))}</b></p>
+              <p class="hint">${own.locked
+                ? 'Your entry is final. The round ends early once everyone has locked in.'
+                : 'You can still change it before locking. Editing updates your submission time.'}</p>
             </div>
-          </section>`
-        : `
+          </section>
+          ${own.locked ? '' : `
+          <div class="submitted-actions">
+            <button class="btn ghost" data-action="edit-submission">Edit submission</button>
+            <button class="btn primary big" data-action="lock-submission">Lock it in</button>
+          </div>`}` : ''}
+        ${showForm ? `
+          ${!own ? `
           <div class="submit-help-bar">
             <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}" ${!ui.helpOpen && helpUsed ? 'disabled' : ''}>${ui.helpOpen ? 'Hide word ideas' : helpUsed ? 'Ideas used (−1 pt)' : 'Need ideas? (−1 pt)'}</button>
           </div>
-          ${renderSubmitHelp()}
+          ${renderSubmitHelp()}` : ''}
+          ${own ? `
+          <div class="submitted-actions editing-note"><span class="stat">Editing your submission — updating changes your submission time</span></div>` : ''}
           <form class="entry-form" data-form="submit-entry" autocomplete="off">
             <label class="sr-only" for="entry-input">Your backronym</label>
             <input id="entry-input" name="entry" type="text" maxlength="80" autocapitalize="words" spellcheck="false"
               placeholder="${esc((snap.letters || []).map(l => l + '...').join(' '))}" value="${esc(ui.draft)}">
             <div id="draft-check" class="draft-check ${status.ok ? '' : 'bad'}">${esc(status.message)}</div>
-            <button class="btn primary big" type="submit">Submit backronym</button>
-          </form>`}
+            ${own ? `
+            <div class="edit-actions">
+              <button class="btn ghost" type="button" data-action="cancel-edit-submission">Cancel</button>
+              <button class="btn primary big" type="submit">Update submission</button>
+            </div>` : `
+            <button class="btn primary big" type="submit">Submit backronym</button>`}
+          </form>` : ''}
         <div class="phase-foot">
-          <span class="stat">${snap.submittedCount} of ${snap.connectedCount} in</span>
+          <span class="stat">${snap.submittedCount} of ${snap.connectedCount} submitted · ${snap.lockedCount} locked in</span>
           ${session.role === 'host' ? `
             <button class="btn ghost small" data-action="host-close-submit">Close submissions early</button>` : ''}
         </div>
@@ -1798,8 +1898,8 @@ function render() {
     lastPhaseKey = phaseKey
     ui.voteFirst = null
     ui.voteSecond = null
-    if (snap.phase !== 'submit') ui.draft = ''
-    else ui.draft = ''
+    ui.editingSubmission = false
+    ui.draft = ''
   }
 
   const you = currentYou()
@@ -1810,6 +1910,9 @@ function render() {
     snap.round,
     you?.ownEntryId || '',
     you?.submission?.id || '',
+    you?.submission?.elapsedMs ?? '',
+    you?.submission?.locked ? 'locked' : 'open',
+    ui.editingSubmission ? 'editing' : '',
     you?.ballot?.first || '',
     you?.ballot?.second || '',
     (you?.categoryOffers || []).join(','),
@@ -1843,6 +1946,10 @@ function afterRender() {
   if (snap.phase === 'submit') {
     const input = document.getElementById('entry-input')
     if (input && input.value !== ui.draft) input.value = ui.draft
+    if (input && ui.editingSubmission && document.activeElement !== input) {
+      input.focus()
+      input.setSelectionRange(input.value.length, input.value.length)
+    }
   }
 }
 
@@ -1903,6 +2010,9 @@ function handleAction(action, value, extra) {
     case 'start-game': return hostStartGame()
     case 'pick-category': return pickCategoryAction(value)
     case 'toggle-submit-help': return toggleSubmitHelp()
+    case 'edit-submission': return startEditSubmission()
+    case 'cancel-edit-submission': return cancelEditSubmission()
+    case 'lock-submission': return lockMySubmission()
     case 'host-close-submit':
       if (session?.role === 'host') closeSubmit()
       return
