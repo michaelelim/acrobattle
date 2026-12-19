@@ -194,9 +194,9 @@ function renderHome() {
           <p class="lede">Three letters. One phrase. Sixty seconds. A backronym battle for quick wits.</p>
           <div class="steps">
             <div><b>1</b><span>Pick a category</span></div>
-            <div><b>2</b><span>Build a backronym in 60s, plus 10s per extra letter</span></div>
-            <div><b>3</b><span>Vote anonymously for your favourites</span></div>
-            <div><b>4</b><span>Reach 30, then win the final showdown</span></div>
+            <div><b>2</b><span>Build a backronym in time</span></div>
+            <div><b>3</b><span>Vote for your favourite</span></div>
+            <div><b>4</b><span>Reach the final showdown</span></div>
           </div>
         </section>
         <section class="panel home-panel">
