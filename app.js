@@ -432,13 +432,15 @@ function standingsFor(state) {
 
 function publicRoundResult(rr) {
   if (!rr) return null
+  const cancelledCount = rr.cancelledCount || 0
   if (rr.skipped) {
-    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0 }
+    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount }
   }
   return {
     skipped: false,
     winnerBonus: rr.winnerBonus,
     ballots: rr.ballots,
+    cancelledCount,
     winnerEntryId: rr.winnerEntryId,
     entries: (rr.entries || []).map(e => ({
       id: e.id,
@@ -465,6 +467,7 @@ function publicFinalLeg(leg) {
     category: leg.category,
     letters: leg.letters.slice(),
     ballots: leg.ballots,
+    cancelledCount: leg.cancelledCount || 0,
     entries: leg.entries.map(e => ({
       id: e.id,
       playerId: e.playerId,
@@ -545,6 +548,7 @@ function snapshotFor(viewerId) {
     submitterCount: submitterIds.length,
     voterCount: voterIds.length,
     entryCount: state.submissions.length,
+    cancelledCount: state.submissions.filter(s => s.cancelled).length,
     entries: state.phase === 'vote' && state.publicEntries
       ? state.publicEntries.map(e => ({ id: e.id, text: e.text }))
       : null,
@@ -754,6 +758,28 @@ function applyHelpUse(playerId) {
   broadcast(true)
 }
 
+function duplicateKey(text) {
+  return String(text || '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function cancelDuplicateSubmissions(state) {
+  const groups = new Map()
+  for (const entry of state.submissions) {
+    const key = duplicateKey(entry.text)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(entry)
+  }
+  let cancelled = 0
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    for (const entry of group) {
+      entry.cancelled = true
+      cancelled += 1
+    }
+  }
+  return cancelled
+}
+
 function recordSubmission(state, playerId, rawText) {
   if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
   if (!state.players[playerId]) return { error: 'You are not in this room.' }
@@ -868,12 +894,17 @@ function closeSubmit() {
   const state = session.state
   if (state.phase !== 'submit') return
   if (state.final?.active) { closeFinalSubmit(); return }
-  if (state.submissions.length === 0) {
+  const cancelledCount = cancelDuplicateSubmissions(state)
+  const activeEntries = state.submissions.filter(s => !s.cancelled)
+  if (activeEntries.length === 0) {
     state.phase = 'results'
     state.phaseDeadline = 0
     state.roundResult = {
       skipped: true,
-      reason: 'No backronyms were submitted.',
+      reason: cancelledCount > 0
+        ? 'All submissions were identical and cancelled each other out.'
+        : 'No backronyms were submitted.',
+      cancelledCount,
       entries: [],
       ballots: 0,
       winnerBonus: 0,
@@ -887,16 +918,17 @@ function closeSubmit() {
     broadcast(true)
     return
   }
-  state.publicEntries = shuffle(state.submissions.map(s => ({ id: s.id, text: s.text })))
-  if (state.submissions.length === 1) {
-    // Only one entry: it wins the round automatically, with no vote.
+  state.publicEntries = shuffle(activeEntries.map(s => ({ id: s.id, text: s.text })))
+  if (activeEntries.length === 1) {
+    // Only one valid entry: it wins the round automatically, with no vote.
     state.votes = {}
     const result = scoreRound({
-      entries: state.submissions,
+      entries: activeEntries,
       votes: {},
       fastestEntryId: null,
       letterCount: state.letters.length
     })
+    result.cancelledCount = cancelledCount
     finishRound(result)
     return
   }
@@ -964,10 +996,10 @@ function closeVote() {
   const state = session.state
   if (state.phase !== 'vote') return
   if (state.final?.active) {
-    finishFinalLeg(state.submissions.slice(), state.votes)
+    finishFinalLeg(state.submissions.filter(s => !s.cancelled), state.votes)
     return
   }
-  const entries = state.submissions
+  const entries = state.submissions.filter(s => !s.cancelled)
   const fastest = entries.slice().sort((a, b) => a.seq - b.seq)[0]
   const result = scoreRound({
     entries,
@@ -975,6 +1007,7 @@ function closeVote() {
     fastestEntryId: fastest ? fastest.id : null,
     letterCount: state.letters.length
   })
+  result.cancelledCount = state.submissions.filter(s => s.cancelled).length
   finishRound(result)
 }
 
@@ -1060,7 +1093,8 @@ function startFinalLeg() {
 
 function closeFinalSubmit() {
   const state = session.state
-  const entries = state.submissions.slice()
+  cancelDuplicateSubmissions(state)
+  const entries = state.submissions.filter(s => !s.cancelled)
   if (entries.length === 0) {
     finishFinalLeg([], {}, null)
     return
@@ -1112,6 +1146,7 @@ function finishFinalLeg(entries, votes, autoWinnerId = null) {
     category: state.category,
     letters: state.letters.slice(),
     ballots,
+    cancelledCount: state.submissions.filter(s => s.cancelled).length,
     entries: entries.map(e => ({
       id: e.id,
       playerId: e.playerId,
@@ -1892,6 +1927,7 @@ function renderFinalSubmitWaiting(snap) {
         <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
           ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
         </div>
+        ${snap.cancelledCount ? `<div class="cancel-notice">${snap.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
         <div class="panel waiting-card">
           <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
           <h2>${esc(names)} are writing</h2>
@@ -1992,6 +2028,7 @@ function renderFinalVoteWaiting(snap, you) {
           ${timerBlock()}
         </div>
         <div class="locked-strip"><span class="check-badge small">✓</span> ${snap.votesIn} of ${snap.voterCount} votes in</div>
+        ${snap.cancelledCount ? `<div class="cancel-notice">${snap.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
         <div class="entry-list">
           ${entries.map((entry, index) => `
             <article class="entry-card ${entry.id === you?.ownEntryId ? 'own' : ''}">
@@ -2041,6 +2078,7 @@ function renderVote(snap, you) {
         </div>
         ${ballot ? `
           <div class="locked-strip"><span class="check-badge small">✓</span> Ballot submitted · ${snap.votesIn} vote${snap.votesIn === 1 ? '' : 's'} in</div>` : ''}
+        ${snap.cancelledCount ? `<div class="cancel-notice">${snap.cancelledCount} identical entries cancelled each other out and cannot receive votes.</div>` : ''}
         <div class="entry-list">
           ${entries.map((entry, index) => {
             const isOwn = entry.id === own
@@ -2123,6 +2161,7 @@ function renderFinalLegResults(snap) {
           </div>
           <span class="letter-badge">${esc((leg.letters || []).join(' '))}</span>
         </div>
+        ${leg.cancelledCount ? `<div class="cancel-notice">${leg.cancelledCount} identical entries cancelled each other out and could not receive votes.</div>` : ''}
         ${winnerEntry ? `
           <section class="winner-banner">
             <div class="crown" aria-hidden="true">★</div>
@@ -2168,6 +2207,7 @@ function renderResults(snap) {
             <div class="eyebrow">Round ${snap.round} · ${esc(snap.category || '')}</div>
             <h2>No vote this round</h2>
             <p>${esc(rr.reason || 'Not enough entries.')} No points were awarded.</p>
+            ${rr.cancelledCount ? `<p class="cancel-notice">${rr.cancelledCount} identical entries cancelled each other out and could not receive votes.</p>` : ''}
             ${session.role === 'host'
               ? '<button class="btn primary big" data-action="host-continue">Continue</button>'
               : '<div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to continue</div>'}
@@ -2191,11 +2231,12 @@ function renderResults(snap) {
             <div class="eyebrow">Round ${snap.round} results · ${esc(snap.category || '')}</div>
             <h1>${autoWin ? 'Automatic round win' : winner ? 'Best backronym' : 'No votes cast'}</h1>
             <p class="phase-sub">${autoWin
-              ? 'Only one backronym was submitted, so it wins the round.'
+              ? 'Only one valid backronym remained, so it wins the round.'
               : snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
           </div>
           <span class="letter-badge">${esc((snap.letters || []).join(' '))}</span>
         </div>
+        ${rr.cancelledCount ? `<div class="cancel-notice">${rr.cancelledCount} identical entries cancelled each other out and could not receive votes.</div>` : ''}
         ${winner ? `
           <section class="winner-banner">
             <div class="crown" aria-hidden="true">★</div>
@@ -2261,6 +2302,7 @@ function renderGameOver(snap) {
             ${f.results.map(leg => `
               <div class="final-leg-card">
                 <div class="eyebrow">Challenge ${leg.leg} · ${esc(leg.category)}</div>
+                ${leg.cancelledCount ? `<p class="cancel-notice small">${leg.cancelledCount} identical entries were cancelled.</p>` : ''}
                 ${leg.entries.map(entry => `
                   <div class="final-leg-entry ${entry.winner ? 'is-winner' : ''}">
                     <span class="final-leg-name">${esc(finalistName(f, entry.playerId))}${entry.winner ? ' ★' : ''}</span>
