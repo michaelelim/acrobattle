@@ -527,7 +527,7 @@ function snapshotFor(viewerId) {
   const finalistIds = finalActive ? state.final.finalistIds : []
   const submitterIds = finalActive ? finalistIds : connectedIds
   const voterIds = finalActive ? connectedIds.filter(id => !finalistIds.includes(id)) : connectedIds
-  const viewerFinalChallenge = finalActive && state.phase === 'submit' && viewerId
+  const viewerFinalChallenge = finalActive && state.phase === 'submit' && !state.final.intro && viewerId
     ? currentFinalChallengeFor(state, viewerId)
     : null
   const viewerChallenge = viewerFinalChallenge
@@ -611,6 +611,7 @@ function snapshotFor(viewerId) {
     roundResult: state.phase === 'results' && !finalActive ? publicRoundResult(state.roundResult) : null,
     final: finalActive ? {
       active: true,
+      intro: !!state.final.intro,
       totalLegs: state.final.challenges.length,
       finalistIds: state.final.finalistIds.slice(),
       finalists: state.final.finalistIds.map(id => ({
@@ -853,6 +854,7 @@ function recordSubmission(state, playerId, rawText, challengeInput = null) {
   if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
   if (!state.players[playerId]) return { error: 'You are not in this room.' }
   const isFinal = !!state.final?.active
+  if (isFinal && state.final.intro) return { error: 'The final showdown has not started yet.' }
   if (isFinal && !state.final.finalistIds.includes(playerId)) {
     return { error: 'Only the finalists can submit in the final round.' }
   }
@@ -899,6 +901,7 @@ function lockSubmission(state, playerId, challengeInput = null) {
   if (state.phase !== 'submit') return { error: 'Submissions are closed.' }
   if (!state.players[playerId]) return { error: 'You are not in this room.' }
   const isFinal = !!state.final?.active
+  if (isFinal && state.final.intro) return { error: 'The final showdown has not started yet.' }
   if (isFinal && !state.final.finalistIds.includes(playerId)) {
     return { error: 'Only the finalists can lock a submission in the final round.' }
   }
@@ -993,7 +996,11 @@ function closeSubmit() {
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'submit') return
-  if (state.final?.active) { closeFinalSubmit(); return }
+  if (state.final?.active) {
+    if (state.final.intro) return
+    closeFinalSubmit()
+    return
+  }
   const cancelledCount = cancelDuplicateSubmissions(state)
   const activeEntries = state.submissions.filter(s => !s.cancelled)
   if (activeEntries.length === 0) {
@@ -1188,6 +1195,7 @@ function startFinalShowdown(standings) {
   }
   state.final = {
     active: true,
+    intro: true,
     finalistIds,
     challenges: [],
     voteEntries: null,
@@ -1218,7 +1226,7 @@ function startFinalChallenges() {
   state.category = challenges[0].category
   state.letters = challenges[0].letters.slice()
   state.phase = 'submit'
-  state.phaseDeadline = Date.now() + FINAL_SUBMIT_MS
+  state.phaseDeadline = 0
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
@@ -1227,6 +1235,19 @@ function startFinalChallenges() {
   state.lastRoundPlayerPoints = {}
   state.submitSeq = 0
   state.entrySeq = 0
+  state.version += 1
+  resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function beginFinalShowdown() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'submit' || !state.final?.active || !state.final.intro) return
+  state.final.intro = false
+  state.phaseDeadline = Date.now() + FINAL_SUBMIT_MS
   state.version += 1
   resetRoundUi()
   lastRenderKey = ''
@@ -1460,7 +1481,8 @@ function hostTick() {
       broadcast()
     }
   } else if (state.phase === 'submit') {
-    if (now >= state.phaseDeadline || allConnectedLocked(state)) closeSubmit()
+    if (state.final?.intro) broadcast()
+    else if (now >= state.phaseDeadline || allConnectedLocked(state)) closeSubmit()
     else broadcast()
   } else if (state.phase === 'vote') {
     if (now >= state.phaseDeadline || allConnectedVoted(state)) closeVote()
@@ -2136,8 +2158,47 @@ function renderFinalLockedWaiting(snap, you) {
     </div>`
 }
 
+function renderFinalIntro(snap) {
+  const f = snap.final
+  const finalists = (f.finalists || []).map(p => {
+    const standing = (snap.standings || []).find(s => s.id === p.id)
+    return { ...p, score: standing?.score ?? 0, isHost: (snap.players || []).some(pl => pl.id === p.id && pl.isHost) }
+  })
+  const hostPlayer = (snap.players || []).find(p => p.isHost)
+  const isHostView = session.role === 'host'
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <section class="final-intro-card">
+          <div class="eyebrow">Final showdown</div>
+          <h1>Final showdown</h1>
+          <p class="phase-sub">Top two scorers. Two backronyms each. 90 seconds to lock them both in.</p>
+          <div class="finalists-stage">
+            ${finalists.map((p, i) => `
+              <article class="finalist-card ${i === 0 ? 'first' : 'second'}">
+                <div class="finalist-tag">Finalist ${i + 1}${p.id === myId() ? ' · You' : ''}</div>
+                <div class="finalist-avatar" aria-hidden="true">${esc((p.name || '?').trim().charAt(0).toUpperCase() || '?')}</div>
+                <div class="finalist-name">${esc(p.name || 'Player')}</div>
+                <div class="finalist-score">${p.score} pts${p.isHost ? ' · Host' : ''}</div>
+              </article>`).join('<div class="vs-badge" aria-hidden="true">VS</div>')}
+          </div>
+          <div class="final-intro-rules">
+            <span><b>2</b> backronyms each</span>
+            <span><b>90s</b> total</span>
+            <span><b>Vote</b> on both</span>
+          </div>
+          ${isHostView
+            ? '<button class="btn primary big" data-action="begin-final-showdown">Start the final showdown</button>'
+            : `<div class="waiting-strip"><span class="pulse-dot"></span>Waiting for ${esc(hostPlayer?.name || 'the host')} to start</div>`}
+        </section>
+      </main>
+    </div>`
+}
+
 function renderSubmit(snap, you) {
   const isFinal = !!snap.final?.active
+  if (isFinal && snap.final?.intro) return renderFinalIntro(snap)
   if (isFinal && !you?.isFinalist) return renderFinalSubmitWaiting(snap)
   if (isFinal && !you?.finalChallenge) return renderFinalLockedWaiting(snap, you)
   const finalChallenge = isFinal ? you.finalChallenge : null
@@ -2644,6 +2705,7 @@ function render() {
     snap.phase,
     snap.round,
     snap.final?.active ? 'final' : '',
+    snap.final?.intro ? 'intro' : '',
     snap.final?.entriesLocked ?? '',
     snap.final?.winnerId || '',
     you?.finalChallenge ?? '',
@@ -2793,6 +2855,9 @@ function handleAction(action, value, extra) {
       return
     case 'host-continue':
       if (session?.role === 'host') continueAfterResults()
+      return
+    case 'begin-final-showdown':
+      if (session?.role === 'host') beginFinalShowdown()
       return
     case 'play-again':
       if (session?.role === 'host') playAgain()
