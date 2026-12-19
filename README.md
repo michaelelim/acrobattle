@@ -2,6 +2,8 @@
 
 A browser-based phone party game. One player hosts on a laptop or TV, everyone else joins by scanning the host's QR code or entering a six-character room code, and the group races to build the funniest backronyms.
 
+Live site: https://michaelelim.github.io/acrophone/
+
 ## How to play
 
 - **Host a room** — pick a name and create a room. The lobby shows a QR code and room code; tap the QR to show it full screen.
