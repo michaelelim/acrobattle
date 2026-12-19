@@ -9,5 +9,7 @@
   "reveal": "reveal.mp3",
   "round_win": "round_win.mp3",
   "game_win": "game_win.mp3",
-  "music": "music_loop.mp3"
+  "music": "music_loop.mp3",
+  "final_music": "final_music_loop.mp3",
+  "vote_music": "vote_music_loop.mp3"
 }

@@ -58,5 +58,5 @@ Then open <http://127.0.0.1:4173>. For phones on the same network, serve on `0.0
 
 ## Audio
 
-Sound effects, the background loop, and the final-round remix come from the original CC0 Acrophone Party Audio Pack in `audio/` (see `audio/LICENSE`). Music defaults on for the host and off for joining players; sound effects stay on by default for everyone. Music and sound controls sit at the bottom-right of every screen. Audio unlocks on the first tap, countdown ticks play through the last 10 seconds (with urgent ticks in the last 3), a congratulatory cue plays when a round winner is declared, the final showdown switches to its remix loop, and the music ducks under the win fanfare.
+Sound effects, the background loop, the voting remix, and the final-round remix come from the original CC0 Acrophone Party Audio Pack in `audio/` (see `audio/LICENSE`). Music defaults on for the host and off for joining players; sound effects stay on by default for everyone. Music and sound controls sit at the bottom-right of every screen. Audio unlocks on the first tap, countdown ticks play through the last 10 seconds (with urgent ticks in the last 3), a congratulatory cue plays when a round winner is declared, voting rounds use the voting remix loop and the final showdown uses its own final remix loop, and the music ducks under the win fanfare.
 

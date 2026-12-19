@@ -1,6 +1,6 @@
 /* Acrophone audio: Web Audio playback for SFX, music loop, ducking and mute. */
 
-const MANIFEST_PATH = './audio/manifest.json'
+const MANIFEST_PATH = './audio/manifest.json?v=5'
 const AUDIO_DIR = './audio/'
 const MUSIC_LEVEL = 1
 const DUCK_FACTOR = 0.38
@@ -51,7 +51,7 @@ function decodeBuffer(arrayBuffer) {
 async function loadLibrary() {
   if (!ctx) return
   try {
-    const manifestRes = await fetch(new URL(MANIFEST_PATH, import.meta.url))
+    const manifestRes = await fetch(new URL(MANIFEST_PATH, import.meta.url), { cache: 'no-cache' })
     if (!manifestRes.ok) throw new Error('manifest ' + manifestRes.status)
     const manifest = await manifestRes.json()
     for (const [key, file] of Object.entries(manifest)) {
@@ -182,7 +182,7 @@ function maybeStartMusic() {
 
 export function startMusic(track = 'music') {
   wantMusic = true
-  const next = track === 'final_music' ? 'final_music' : 'music'
+  const next = track === 'final_music' || track === 'vote_music' ? track : 'music'
   if (desiredTrack !== next) {
     desiredTrack = next
     if (musicSource && currentTrack !== next) stopSource()

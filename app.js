@@ -5,9 +5,9 @@ import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
-} from './rules.js?v=3'
+} from './rules.js?v=5'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
-import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js'
+import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js?v=5'
 
 const app = document.getElementById('app')
 const toastEl = document.getElementById('toast')
@@ -2592,8 +2592,9 @@ function render() {
   if (!snap) { renderConnecting(); return }
 
   const phaseKey = `${snap.round}:${snap.phase}:${snap.final?.active ? 'final' : 'round'}`
+  const musicTrack = snap.phase === 'vote' ? 'vote_music' : (snap.final?.active ? 'final_music' : 'music')
   if (snap.phase === 'lobby') stopMusic()
-  else startMusic(snap.final?.active ? 'final_music' : 'music')
+  else startMusic(musicTrack)
   if (phaseKey !== audioPhaseKey) {
     const prevAudioKey = audioPhaseKey
     audioPhaseKey = phaseKey
