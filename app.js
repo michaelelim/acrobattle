@@ -1,5 +1,5 @@
 import qrcode from './vendor/qrcode.mjs'
-import { CATEGORIES } from './categories.js'
+import { CATEGORIES } from './categories.js?v=2'
 import { WORD_IDEAS } from './words.js'
 import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
@@ -727,11 +727,11 @@ function createRoom() {
 
 function drawCategoryOffers(state) {
   let available = CATEGORIES.filter(c => !state.usedCategories.includes(c))
-  if (available.length < CATEGORY_OFFERS) {
-    state.usedCategories = state.lastCategory ? [state.lastCategory] : []
-    available = CATEGORIES.filter(c => !state.usedCategories.includes(c))
+  if (!available.length) {
+    state.usedCategories = []
+    available = CATEGORIES.slice()
   }
-  return shuffle(available).slice(0, CATEGORY_OFFERS)
+  return shuffle(available).slice(0, Math.min(CATEGORY_OFFERS, available.length))
 }
 
 function hostStartGame() {
@@ -753,8 +753,6 @@ function hostStartGame() {
   state.final = null
   state.winnerId = null
   state.history = []
-  state.usedCategories = []
-  state.lastCategory = null
   beginCategoryPick()
 }
 
@@ -1415,8 +1413,6 @@ function playAgain() {
   state.scores = Object.fromEntries(Object.keys(state.players).map(id => [id, 0]))
   state.phase = 'lobby'
   state.round = 0
-  state.usedCategories = []
-  state.lastCategory = null
   state.categoryOffers = []
   state.chooserId = null
   state.categoryDeadline = 0
