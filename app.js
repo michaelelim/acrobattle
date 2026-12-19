@@ -742,9 +742,7 @@ function hostStartGame() {
     toast(`At least ${MIN_ENTRIES} players are needed to start.`)
     return
   }
-  for (const id of Object.keys(state.players)) {
-    if (state.scores[id] == null) state.scores[id] = 0
-  }
+  state.scores = Object.fromEntries(Object.keys(state.players).map(id => [id, 0]))
   state.round = 0
   state.previousWinnerId = null
   state.suddenDeath = null
@@ -1410,7 +1408,7 @@ function playAgain() {
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'gameover') return
-  for (const id of Object.keys(state.players)) state.scores[id] = 0
+  state.scores = Object.fromEntries(Object.keys(state.players).map(id => [id, 0]))
   state.phase = 'lobby'
   state.round = 0
   state.usedCategories = []
