@@ -21,7 +21,7 @@ Live site: https://michaelelim.github.io/acrophone/
   - With **two** submissions, players vote for a **1st favourite only** (no 2nd-place votes).
   - With **no** submissions, no points are awarded.
   - If two or more entries are identical (ignoring case and extra spaces), they cancel each other out, cannot receive votes, and are excluded from scoring and the speed bonus.
-- **Final showdown** — when the top score reaches **30**, the top two scorers play head to head in two backronym challenges. Both finalists get **90 seconds** to enter both backronyms back to back; pressing **Lock it in** on the first immediately advances to the second. The remaining players then vote on both challenges in one 60-second voting phase (one winner per challenge). The finalist with the most votes across the two challenges is declared champion; ties fall back to challenge wins, then the higher original score.
+- **Final showdown** — when the top score reaches **30**, the top two scorers play head to head in two backronym challenges. Both finalists get **90 seconds** to enter both backronyms back to back; pressing **Lock it in** on the first immediately advances to the second. While the finalists write, the other players can send live emoji reactions (love, clap, funny face). The remaining players then vote on both challenges in one 60-second voting phase (one winner per challenge). The finalist with the most votes across the two challenges is declared champion; ties fall back to challenge wins, then the higher original score.
 - **Win** — the final showdown champion wins the game.
 - **Next game** — the host can start a rematch from the final standings, returning everyone to the lobby.
 

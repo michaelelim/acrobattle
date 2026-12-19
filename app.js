@@ -17,6 +17,12 @@ const HEARTBEAT_MS = 900
 const DISCONNECT_MS = 15000
 const STALE_MS = 60000
 const RANDOM_OFFER_CHANCE = 0.25
+const MIN_REACTION_GAP = 550
+const REACTIONS = [
+  { emoji: '❤️', label: 'love' },
+  { emoji: '👏', label: 'clap' },
+  { emoji: '😂', label: 'funny face' }
+]
 
 let session = null
 let hostTimer = null
@@ -1640,6 +1646,19 @@ function hostIntent(rawPeerId, msg) {
     net.sendSnap(snapshotFor(peerId), peerId)
     lastRenderKey = ''
     broadcast(true)
+  } else if (msg.type === 'react') {
+    if (state.phase !== 'submit' || !state.final?.active || state.final.intro) return
+    const player = state.players[peerId]
+    if (!player || state.final.finalistIds.includes(peerId)) return
+    if (!REACTIONS.some(r => r.emoji === msg.emoji)) return
+    player.lastSeen = Date.now()
+    const now = Date.now()
+    if (!session.lastReactionBy) session.lastReactionBy = {}
+    if (now - (session.lastReactionBy[peerId] || 0) < MIN_REACTION_GAP) return
+    session.lastReactionBy[peerId] = now
+    const name = player.name || state.knownNames[peerId] || 'Player'
+    showReaction(msg.emoji, name)
+    net.sendEvent({ kind: 'reaction', emoji: msg.emoji, name })
   } else if (msg.type === 'pick-category') {
     if (state.phase !== 'category_pick') return
     const player = state.players[peerId]
@@ -1715,6 +1734,8 @@ function joinRoomAsPlayer(prefill = {}) {
       render()
     } else if (evt.kind === 'notice') {
       toast(evt.message || 'That did not work.')
+    } else if (evt.kind === 'reaction') {
+      showReaction(evt.emoji, evt.name)
     }
   })
   net.onIntent(() => {})
@@ -2104,6 +2125,52 @@ function renderSubmitHelp() {
     </section>`
 }
 
+let reactionLayer = null
+
+function showReaction(emoji, name = '') {
+  if (!REACTIONS.some(r => r.emoji === emoji) || !document.body) return
+  if (!reactionLayer || !reactionLayer.isConnected) {
+    reactionLayer = document.createElement('div')
+    reactionLayer.id = 'reaction-layer'
+    reactionLayer.className = 'reaction-layer'
+    reactionLayer.setAttribute('aria-hidden', 'true')
+    document.body.appendChild(reactionLayer)
+  }
+  const bubble = document.createElement('div')
+  bubble.className = 'reaction-pop'
+  bubble.style.setProperty('--x', (8 + Math.random() * 78).toFixed(1) + '%')
+  const emojiEl = document.createElement('span')
+  emojiEl.className = 'reaction-emoji'
+  emojiEl.textContent = emoji
+  bubble.appendChild(emojiEl)
+  if (name) {
+    const nameEl = document.createElement('span')
+    nameEl.className = 'reaction-name'
+    nameEl.textContent = String(name).slice(0, 24)
+    bubble.appendChild(nameEl)
+  }
+  reactionLayer.appendChild(bubble)
+  setTimeout(() => bubble.remove(), 2100)
+}
+
+function sendReaction(emoji) {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'submit' || !snap.final?.active || snap.final.intro) return
+  const you = currentYou()
+  if (!you || you.isFinalist) return
+  if (!REACTIONS.some(r => r.emoji === emoji)) return
+  const now = Date.now()
+  if (session.lastReactionAt && now - session.lastReactionAt < MIN_REACTION_GAP) return
+  session.lastReactionAt = now
+  const name = session.name || 'Player'
+  if (session.role === 'host') {
+    showReaction(emoji, name)
+    session.net.sendEvent({ kind: 'reaction', emoji, name })
+  } else {
+    session.net.sendIntent({ type: 'react', emoji }, snap.hostId)
+  }
+}
+
 function renderFinalSubmitWaiting(snap) {
   const f = snap.final
   const names = f.finalists.map(p => p.name).join(' vs ')
@@ -2131,6 +2198,13 @@ function renderFinalSubmitWaiting(snap) {
           <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
           <h2>${esc(names)} are writing</h2>
           <p>You're not a finalist in this final. The remaining players will vote on both challenges once submissions close.</p>
+        </div>
+        <div class="reaction-bar">
+          <div class="eyebrow">Cheer them on</div>
+          <div class="reaction-buttons">
+            ${REACTIONS.map(r => `<button class="reaction-btn" type="button" data-action="react" data-value="${r.emoji}" aria-label="React with ${r.label}" title="${r.label}">${r.emoji}</button>`).join('')}
+          </div>
+          <p class="hint center">Reactions pop up live while they write.</p>
         </div>
         <div class="phase-foot">
           <span class="stat">${f.entriesLocked} of ${f.entriesTotal} backronyms locked in</span>
@@ -2236,7 +2310,7 @@ function renderSubmit(snap, you) {
             <div class="eyebrow">${isFinal
               ? `Final · Backronym ${finalChallenge} of 2`
               : `Round ${snap.round}${snap.suddenDeath ? ' · Sudden death' : ''}`}</div>
-            <h1>${esc(snap.category)}</h1>
+            <h1 class="category-title">${esc(snap.category)}</h1>
             <p class="phase-sub">${isFinal
               ? (finalChallenge === 1
                 ? 'Head-to-head final. Build your first backronym; locking in moves straight to backronym 2.'
@@ -2448,8 +2522,9 @@ function renderVote(snap, you) {
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">Round ${snap.round} · ${esc(snap.category || '')} · Anonymous vote</div>
+            <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
             <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
+            <div class="round-category"><span>Category</span><strong>${esc(snap.category || '')}</strong></div>
             <p class="phase-sub">${ballot
               ? 'Waiting for the other players to finish.'
               : firstOnly
@@ -2559,9 +2634,10 @@ function renderResults(snap) {
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">Round ${snap.round} results · ${esc(snap.category || '')}</div>
+            <div class="eyebrow">Round ${snap.round} results</div>
             <h1>${autoWin ? 'Automatic round win' : winner ? 'Best backronym' : 'No votes cast'}</h1>
             ${winner ? `<p class="round-winner-name">by <strong>${esc(rr.winnerName || 'Player')}</strong></p>` : ''}
+            <div class="round-category"><span>Category</span><strong>${esc(snap.category || '')}</strong></div>
             <p class="phase-sub">${autoWin
               ? 'Only one valid backronym remained, so it wins the round.'
               : snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
@@ -2572,7 +2648,8 @@ function renderResults(snap) {
         ${winner ? `
           <section class="winner-banner">
             <div class="crown" aria-hidden="true">★</div>
-            <div class="eyebrow">Round winner · ${esc(rr.winnerName || 'Player')}</div>
+            <div class="eyebrow">Round winner</div>
+            <div class="winner-name-banner">${esc(rr.winnerName || 'Player')}</div>
             <p class="entry-text xlarge">${renderEntryText(winner.text)}</p>
             <div class="winner-bonus">+${rr.winnerBonus} round bonus</div>
           </section>` : ''}
@@ -2879,6 +2956,7 @@ function handleAction(action, value, extra) {
     case 'begin-final-showdown':
       if (session?.role === 'host') beginFinalShowdown()
       return
+    case 'react': return sendReaction(value)
     case 'play-again':
       if (session?.role === 'host') playAgain()
       return
