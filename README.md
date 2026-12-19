@@ -10,7 +10,7 @@ Live site: https://michaelelim.github.io/acrophone/
 - **Join** — scan the QR code or enter the room code and a display name. No account or app install needed. The room holds up to **10 players**, including the host.
 - **Pick a category** — the host picks the first category from three random choices. After each round, the previous winner picks from three new choices. A 20-second timer falls back to the host.
 - **Build a backronym** — random letters appear, cycling through 3, 4, 5, 4 letters. Each player gets **60 seconds** to write one word per letter, in order, plus **10 extra seconds for each letter over 3** (70 seconds for 4 letters, 80 seconds for 5). Entries are validated privately on the host.
-- **Need ideas?** — the submission screen has a help button that shows three random bundled words per letter. Each time a player opens it, it costs **1 point**.
+- **Need ideas?** — the submission screen has a help button that shows three random bundled words per letter. Each player can open it **once per round**, and using it costs **1 point**.
 - **Vote** — voting starts automatically as soon as everyone submits or the submission timer ends. Entries are shown anonymously, and everyone gets **30 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
 - **Score** —
   - First-place vote: **2 points**

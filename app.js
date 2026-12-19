@@ -27,7 +27,8 @@ const ui = {
   voteFirst: null,
   voteSecond: null,
   helpOpen: false,
-  helpWords: []
+  helpWords: [],
+  helpUsed: false
 }
 
 const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
@@ -136,6 +137,7 @@ function resetRoundUi() {
   ui.voteSecond = null
   ui.helpOpen = false
   ui.helpWords = []
+  ui.helpUsed = false
 }
 
 /* ------------------------------------------------------------------ */
@@ -387,6 +389,7 @@ function createInitialState(code, hostId, hostName) {
     entrySeq: 0,
     submitSeq: 0,
     votes: {},
+    helpUsed: {},
     roundResult: null,
     previousWinnerId: null,
     lastRoundPlayerPoints: {},
@@ -460,7 +463,8 @@ function snapshotFor(viewerId) {
       ballot: state.phase === 'vote' && ballot ? { first: ballot.first, second: ballot.second } : null,
       categoryOffers: state.phase === 'category_pick' && viewerId === state.chooserId
         ? state.categoryOffers.slice()
-        : null
+        : null,
+      helpUsed: !!state.helpUsed?.[viewerId]
     }
   }
 
@@ -622,6 +626,7 @@ function beginCategoryPick() {
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
+  state.helpUsed = {}
   state.roundResult = null
   state.lastRoundPlayerPoints = {}
   state.categoryOffers = drawCategoryOffers(state)
@@ -647,6 +652,7 @@ function pickCategoryAs(category) {
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
+  state.helpUsed = {}
   state.roundResult = null
   state.lastRoundPlayerPoints = {}
   state.submitSeq = 0
@@ -673,6 +679,9 @@ function applyHelpUse(playerId) {
   if (state.phase !== 'submit') return
   const player = state.players[playerId]
   if (!player) return
+  state.helpUsed = state.helpUsed || {}
+  if (state.helpUsed[playerId]) return
+  state.helpUsed[playerId] = true
   state.scores[playerId] = (state.scores[playerId] || 0) - 1
   state.version += 1
   lastRenderKey = ''
@@ -911,6 +920,7 @@ function playAgain() {
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
+  state.helpUsed = {}
   state.roundResult = null
   state.previousWinnerId = null
   state.lastRoundPlayerPoints = {}
@@ -1499,6 +1509,8 @@ function toggleSubmitHelp() {
     render()
     return
   }
+  if (ui.helpUsed || currentYou()?.helpUsed) return
+  ui.helpUsed = true
   ui.helpOpen = true
   const seen = new Set()
   ui.helpWords = []
@@ -1539,12 +1551,13 @@ function renderSubmitHelp() {
             </div>
           </div>`).join('')}
       </div>
-      <p class="hint">This cost you 1 point. Random ideas each time you open it; use them or invent your own.</p>
+      <p class="hint">This cost you 1 point. You can open it once per round; use the ideas or invent your own.</p>
     </section>`
 }
 
 function renderSubmit(snap, you) {
   const own = you?.submission
+  const helpUsed = ui.helpUsed || !!you?.helpUsed
   const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
   return `
     <div class="screen game-screen">
@@ -1572,7 +1585,7 @@ function renderSubmit(snap, you) {
           </section>`
         : `
           <div class="submit-help-bar">
-            <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}">${ui.helpOpen ? 'Hide word ideas' : 'Need ideas? (−1 pt)'}</button>
+            <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}" ${!ui.helpOpen && helpUsed ? 'disabled' : ''}>${ui.helpOpen ? 'Hide word ideas' : helpUsed ? 'Ideas used (−1 pt)' : 'Need ideas? (−1 pt)'}</button>
           </div>
           ${renderSubmitHelp()}
           <form class="entry-form" data-form="submit-entry" autocomplete="off">
