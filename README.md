@@ -1,0 +1,49 @@
+# Acrophone
+
+A browser-based phone party game. One player hosts on a laptop or TV, everyone else joins by scanning the host's QR code or entering a six-character room code, and the group races to build the funniest backronyms.
+
+## How to play
+
+- **Host a room** — pick a name and create a room. The lobby shows a QR code and room code; tap the QR to show it full screen.
+- **Join** — scan the QR code or enter the room code and a display name. No account or app install needed. The room holds up to **10 players**, including the host.
+- **Pick a category** — the host picks the first category from three random choices. After each round, the previous winner picks from three new choices. A 20-second timer falls back to the host.
+- **Build a backronym** — random letters appear, cycling through 3, 4, 5, 4 letters. Each player has **60 seconds** to write one word per letter, in order. Entries are validated privately on the host.
+- **Reveal and vote** — entries are shown anonymously. Everyone gets **30 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
+- **Score** —
+  - First-place vote: **2 points**
+  - Second-place vote: **1 point**
+  - Fastest valid entry: **+3**, only if it also receives at least one first-place vote
+  - Round winner: **2 × letter count** bonus (6, 8, or 10 points)
+  - A round needs at least **3 valid entries** to hold a vote; otherwise no points are awarded.
+- **Win** — the first player to reach **30 points** wins. Ties at the top go to more first-place votes, then the earlier submission. A tie at 30 or more triggers sudden-death rounds between the tied leaders.
+- **Next game** — the host can start a rematch from the final standings, returning everyone to the lobby.
+
+## Tech
+
+- Static HTML, CSS, and vanilla JavaScript with ES modules. No build step, backend, or accounts.
+- The host browser owns the game state; phones connect over MQTT over WebSocket (TLS), with fallback brokers.
+- The host validates submissions, votes, presence, and scoring.
+- QR generation, camera QR scanning, and the MQTT client are vendored under `vendor/`.
+- Room codes use an unambiguous alphabet (no `0`, `O`, `1`, or `I`).
+- Player names and room identity are kept in `localStorage` so phones can rejoin after a screen lock or reload.
+- The host tab must stay open; closing or reloading it ends the session.
+
+## Run locally
+
+Serve the folder over HTTP:
+
+```sh
+python3 -m http.server 4173
+```
+
+Then open <http://127.0.0.1:4173>. For phones on the same network, serve on `0.0.0.0` and use the computer's LAN address; for camera QR scanning, use HTTPS or localhost.
+
+## Files
+
+- `index.html` — page shell and metadata
+- `styles.css` — responsive UI
+- `app.js` — screens, host/player flow, presence, timers, QR display and scanner
+- `rules.js` — pure validation and scoring rules
+- `categories.js` — bundled category list
+- `net.js` — room codes, MQTT transport, and join-link parsing
+- `vendor/` — `mqtt.min.js`, `qrcode.mjs`, `jsqr.js`

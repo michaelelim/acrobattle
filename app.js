@@ -1,0 +1,1914 @@
+import qrcode from './vendor/qrcode.mjs'
+import { CATEGORIES } from './categories.js'
+import {
+  MAX_PLAYERS, SUBMIT_MS, VOTE_MS, CATEGORY_PICK_MS, TARGET_SCORE,
+  MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
+  shuffle, validateEntry, isValidBallot, scoreRound
+} from './rules.js'
+import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
+
+const app = document.getElementById('app')
+const toastEl = document.getElementById('toast')
+
+const SNAP_MS = 200
+const HEARTBEAT_MS = 900
+const DISCONNECT_MS = 15000
+const STALE_MS = 60000
+
+let session = null
+let hostTimer = null
+let toastTimer = null
+let lastRenderKey = ''
+let lastPhaseKey = ''
+
+const ui = {
+  draft: '',
+  voteFirst: null,
+  voteSecond: null
+}
+
+const scan = { active: false, stream: null, raf: 0, last: 0, onKey: null }
+
+/* ------------------------------------------------------------------ */
+/* small utilities                                                     */
+/* ------------------------------------------------------------------ */
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function toast(message) {
+  toastEl.textContent = message
+  toastEl.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { toastEl.hidden = true }, 2600)
+}
+
+function saveName(name) {
+  try { localStorage.setItem('acrophone-name', name) } catch (e) {}
+}
+
+function loadName() {
+  try { return localStorage.getItem('acrophone-name') || '' } catch (e) { return '' }
+}
+
+function playerKey(code) { return 'acrophone-player-' + String(code).toUpperCase() }
+
+function loadPlayerRecord(code) {
+  try {
+    const rec = JSON.parse(localStorage.getItem(playerKey(code)) || 'null')
+    return rec && typeof rec.id === 'string' && rec.id ? rec : null
+  } catch (e) { return null }
+}
+
+function savePlayerRecord(code, name, id) {
+  try {
+    localStorage.setItem(playerKey(code), JSON.stringify({ name, id, at: Date.now() }))
+  } catch (e) {}
+}
+
+function initials(name) {
+  const parts = String(name || '?').trim().split(/\s+/)
+  return ((parts[0] || '?').charAt(0) + (parts[1] ? parts[1].charAt(0) : '')).toUpperCase()
+}
+
+function renderEntryText(text) {
+  return String(text || '').trim().split(/\s+/).filter(Boolean).map(word => {
+    const first = word.charAt(0)
+    const rest = word.slice(1)
+    return `<span class="word"><b>${esc(first)}</b>${esc(rest)}</span>`
+  }).join(' ')
+}
+
+function myId() {
+  return session ? session.selfId : null
+}
+
+function role() {
+  return session ? session.role : null
+}
+
+function currentSnap() {
+  return session ? session.snap : null
+}
+
+function currentYou() {
+  if (!session) return null
+  return session.role === 'host' ? session.snap?.you : session.you
+}
+
+function phaseTotal(phase) {
+  if (phase === 'submit') return SUBMIT_MS
+  if (phase === 'vote') return VOTE_MS
+  if (phase === 'category_pick') return CATEGORY_PICK_MS
+  return 0
+}
+
+function remainingFromState(state) {
+  const now = Date.now()
+  if (state.phase === 'submit') return Math.max(0, state.phaseDeadline - now)
+  if (state.phase === 'vote') return Math.max(0, state.phaseDeadline - now)
+  if (state.phase === 'category_pick') return Math.max(0, state.categoryDeadline - now)
+  return 0
+}
+
+function remainingForView() {
+  const snap = currentSnap()
+  if (!snap) return 0
+  if (session.role === 'host' && session.state) return remainingFromState(session.state)
+  const base = Math.max(0, Number(snap.phaseRemaining) || 0)
+  const elapsed = Math.max(0, performance.now() - (session.snapAt || performance.now()))
+  return Math.max(0, base - elapsed)
+}
+
+function resetRoundUi() {
+  ui.draft = ''
+  ui.voteFirst = null
+  ui.voteSecond = null
+}
+
+/* ------------------------------------------------------------------ */
+/* home                                                                */
+/* ------------------------------------------------------------------ */
+
+function renderHome() {
+  lastRenderKey = 'home'
+  lastPhaseKey = ''
+  if (hostTimer) { clearInterval(hostTimer); hostTimer = null }
+  closeScanner()
+  removeQrOverlay()
+  const params = new URLSearchParams(location.search)
+  const prefill = (params.get('room') || '').toUpperCase()
+  app.innerHTML = `
+    <div class="screen home">
+      <div class="home-grid">
+        <section class="home-hero">
+          <div class="logo-tiles" aria-hidden="true"><span>B</span><span>R</span><span>A</span></div>
+          <div class="eyebrow">Phone party game · 3 to 10 players</div>
+          <h1>Acrophone</h1>
+          <p class="lede">Three letters. One phrase. Sixty seconds. A backronym battle for quick wits.</p>
+          <div class="steps">
+            <div><b>1</b><span>Pick a category</span></div>
+            <div><b>2</b><span>Build a backronym in 60 seconds</span></div>
+            <div><b>3</b><span>Vote anonymously for your favourites</span></div>
+            <div><b>4</b><span>First to 30 points wins</span></div>
+          </div>
+        </section>
+        <section class="panel home-panel">
+          <div class="field">
+            <label for="name">Your name</label>
+            <input id="name" type="text" maxlength="24" autocomplete="nickname" placeholder="e.g. Alex" value="${esc(loadName())}">
+          </div>
+          <div class="divider">Join a room</div>
+          <div class="field">
+            <label for="code">Room code</label>
+            <input id="code" class="code" type="text" maxlength="6" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="ABC123" value="${esc(prefill)}">
+          </div>
+          <button class="btn primary big" data-action="join-room">Join room</button>
+          <button class="btn scan-btn" data-action="scan-qr">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/>
+              <path d="M8 12h8"/>
+            </svg>
+            Scan QR code
+          </button>
+          <p class="hint scan-hint">No app needed. Point your camera at the host's screen.</p>
+          <div class="host-cta">
+            <div class="divider">Starting the game?</div>
+            <button class="btn host-btn big" data-action="create-room">Host a room</button>
+            <p class="hint">The host keeps the game open. Closing or reloading their tab ends the session.</p>
+          </div>
+        </section>
+      </div>
+    </div>`
+}
+
+function focusHomeInput() {
+  const params = new URLSearchParams(location.search)
+  const prefill = (params.get('room') || '').toUpperCase()
+  requestAnimationFrame(() => {
+    const target = prefill ? document.getElementById('code') : document.getElementById('name')
+    if (target) target.focus({ preventScroll: true })
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* QR scanner (camera)                                                 */
+/* ------------------------------------------------------------------ */
+
+async function openScanner() {
+  if (scan.active) return
+  if (!window.jsQR) { toast('QR scanning is not available here. Type the room code instead.'); return }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast('This browser cannot open the camera. Type the room code instead.'); return
+  }
+  scan.active = true
+  const el = document.createElement('div')
+  el.id = 'scanner'
+  el.setAttribute('role', 'dialog')
+  el.setAttribute('aria-label', 'Scan a room QR code')
+  el.innerHTML = `
+    <video id="scan-video" playsinline muted autoplay></video>
+    <div class="scan-overlay">
+      <div class="scan-copy"><strong>Scan the host's QR code</strong><span>Line the code up inside the frame</span></div>
+      <div class="scan-frame" aria-hidden="true"></div>
+      <button class="btn scan-cancel" data-scan-cancel>Cancel</button>
+    </div>
+    <canvas id="scan-canvas" hidden></canvas>`
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-scan-cancel]')) closeScanner()
+  })
+  document.body.appendChild(el)
+  document.body.classList.add('scan-open')
+  const onKey = e => { if (e.key === 'Escape') closeScanner() }
+  document.addEventListener('keydown', onKey)
+  scan.onKey = onKey
+  try {
+    scan.stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    })
+    if (!scan.active) { scan.stream.getTracks().forEach(t => t.stop()); return }
+    const video = document.getElementById('scan-video')
+    video.srcObject = scan.stream
+    await video.play()
+    scan.raf = requestAnimationFrame(scanTick)
+  } catch (err) {
+    closeScanner()
+    toast('Camera not available. Type the room code instead.')
+  }
+}
+
+function scanTick() {
+  if (!scan.active) return
+  const now = Date.now()
+  if (now - scan.last < 120) { scan.raf = requestAnimationFrame(scanTick); return }
+  scan.last = now
+  const video = document.getElementById('scan-video')
+  const canvas = document.getElementById('scan-canvas')
+  if (video && canvas && video.readyState >= 2 && video.videoWidth) {
+    const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight))
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      const found = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' })
+      if (found) {
+        const payload = parseJoinPayload(found.data)
+        if (payload.code) {
+          closeScanner()
+          const input = document.getElementById('code')
+          if (input) input.value = payload.code
+          toast('Joining room ' + payload.code)
+          joinRoomAsPlayer({ code: payload.code, broker: payload.broker, fixedBroker: payload.broker != null })
+          return
+        }
+      }
+    }
+  }
+  scan.raf = requestAnimationFrame(scanTick)
+}
+
+function closeScanner() {
+  if (!scan.active && !document.getElementById('scanner')) return
+  scan.active = false
+  if (scan.raf) { cancelAnimationFrame(scan.raf); scan.raf = 0 }
+  if (scan.stream) {
+    try { scan.stream.getTracks().forEach(t => t.stop()) } catch (e) {}
+    scan.stream = null
+  }
+  const el = document.getElementById('scanner')
+  if (el) el.remove()
+  document.body.classList.remove('scan-open')
+  if (scan.onKey) { document.removeEventListener('keydown', scan.onKey); scan.onKey = null }
+}
+
+/* ------------------------------------------------------------------ */
+/* QR display                                                          */
+/* ------------------------------------------------------------------ */
+
+function makeQrSvg(url, cellSize = 4) {
+  const qr = qrcode(0, 'M')
+  qr.addData(url)
+  qr.make()
+  return qr.createSvgTag({ cellSize, margin: 2, scalable: true })
+}
+
+function drawInlineQr() {
+  const box = document.getElementById('qr')
+  if (!box || !session || session.role !== 'host') return
+  if (!session.connected) {
+    if (box.dataset.state !== 'waiting') {
+      box.dataset.state = 'waiting'
+      box.innerHTML = '<div class="qr-wait">Connecting...</div>'
+    }
+    return
+  }
+  const url = roomUrl(session.code, session.brokerIndex)
+  if (box.dataset.url === url) return
+  try {
+    box.innerHTML = makeQrSvg(url, 4)
+    box.dataset.url = url
+    box.dataset.state = 'ready'
+  } catch (e) {
+    box.textContent = 'QR unavailable'
+  }
+}
+
+function showQrFull() {
+  if (!session?.code) return
+  if (session.role === 'host' && !session.connected) { toast('Still connecting to the relay.'); return }
+  const existing = document.getElementById('qr-full')
+  if (existing) { existing.remove(); return }
+  let svg = ''
+  try {
+    const url = roomUrl(session.code, session.role === 'host' ? session.brokerIndex : session.broker)
+    svg = makeQrSvg(url, 12)
+  } catch (e) {}
+  const el = document.createElement('div')
+  el.id = 'qr-full'
+  el.setAttribute('role', 'dialog')
+  el.setAttribute('aria-label', 'Room QR code')
+  el.innerHTML = `
+    <div class="qr-big">${svg}</div>
+    <div class="qr-join-code">${esc(session.code)}</div>
+    <div class="qr-close">Tap anywhere to close</div>`
+  el.addEventListener('click', () => el.remove())
+  document.body.appendChild(el)
+  const onKey = e => {
+    if (e.key === 'Escape') { el.remove(); document.removeEventListener('keydown', onKey) }
+  }
+  document.addEventListener('keydown', onKey)
+}
+
+function removeQrOverlay() {
+  const el = document.getElementById('qr-full')
+  if (el) el.remove()
+}
+
+/* ------------------------------------------------------------------ */
+/* host state                                                          */
+/* ------------------------------------------------------------------ */
+
+function createInitialState(code, hostId, hostName) {
+  return {
+    code,
+    phase: 'lobby',
+    round: 0,
+    version: 1,
+    players: {
+      [hostId]: { name: hostName, connected: true, isHost: true, lastSeen: Date.now() }
+    },
+    knownNames: { [hostId]: hostName },
+    scores: { [hostId]: 0 },
+    usedCategories: [],
+    lastCategory: null,
+    categoryOffers: [],
+    chooserId: null,
+    categoryDeadline: 0,
+    category: null,
+    letters: [],
+    phaseDeadline: 0,
+    submissions: [],
+    publicEntries: null,
+    entrySeq: 0,
+    submitSeq: 0,
+    votes: {},
+    roundResult: null,
+    previousWinnerId: null,
+    lastRoundPlayerPoints: {},
+    suddenDeath: null,
+    winnerId: null,
+    history: []
+  }
+}
+
+function standingsFor(state) {
+  const ids = new Set(Object.keys(state.players))
+  for (const [id, score] of Object.entries(state.scores)) {
+    if (score > 0) ids.add(id)
+  }
+  return Array.from(ids).map(id => ({
+    id,
+    name: state.players[id]?.name || state.knownNames[id] || 'Player',
+    score: state.scores[id] || 0,
+    connected: !!state.players[id]?.connected,
+    isHost: !!state.players[id]?.isHost
+  })).sort((a, b) =>
+    b.score - a.score ||
+    Number(b.isHost) - Number(a.isHost) ||
+    a.name.localeCompare(b.name)
+  )
+}
+
+function publicRoundResult(rr) {
+  if (!rr) return null
+  if (rr.skipped) {
+    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0 }
+  }
+  return {
+    skipped: false,
+    winnerBonus: rr.winnerBonus,
+    ballots: rr.ballots,
+    winnerEntryId: rr.winnerEntryId,
+    entries: (rr.entries || []).map(e => ({
+      id: e.id,
+      text: e.text,
+      first: e.first,
+      second: e.second,
+      votePoints: e.votePoints,
+      speedBonus: e.speedBonus,
+      winnerBonus: e.winnerBonus,
+      total: e.total,
+      winner: e.winner
+    }))
+  }
+}
+
+function snapshotFor(viewerId) {
+  const state = session.state
+  const connectedPlayers = Object.values(state.players).filter(p => p.connected)
+  const connectedIds = Object.entries(state.players).filter(([, p]) => p.connected).map(([id]) => id)
+  const players = Object.entries(state.players).map(([id, p]) => ({
+    id, name: p.name, connected: p.connected, isHost: p.isHost
+  })).sort((a, b) =>
+    Number(b.isHost) - Number(a.isHost) ||
+    Number(b.connected) - Number(a.connected) ||
+    a.name.localeCompare(b.name)
+  )
+
+  let you = null
+  if (viewerId) {
+    const own = state.submissions.find(s => s.playerId === viewerId) || null
+    const ballot = state.votes[viewerId] || null
+    you = {
+      ownEntryId: own ? own.id : null,
+      submission: state.phase === 'submit' && own ? { id: own.id, text: own.text } : null,
+      ballot: state.phase === 'vote' && ballot ? { first: ballot.first, second: ballot.second } : null,
+      categoryOffers: state.phase === 'category_pick' && viewerId === state.chooserId
+        ? state.categoryOffers.slice()
+        : null
+    }
+  }
+
+  const inGame = ['submit', 'reveal', 'vote', 'results'].includes(state.phase)
+  const winner = state.phase === 'gameover' && state.winnerId
+    ? {
+        id: state.winnerId,
+        name: state.players[state.winnerId]?.name || state.knownNames[state.winnerId] || 'Player',
+        score: state.scores[state.winnerId] || 0
+      }
+    : null
+
+  return {
+    kind: 'snap',
+    code: state.code,
+    phase: state.phase,
+    round: state.round,
+    version: state.version,
+    maxPlayers: MAX_PLAYERS,
+    targetScore: TARGET_SCORE,
+    players,
+    connectedCount: connectedPlayers.length,
+    standings: standingsFor(state),
+    hostId: session.selfId,
+    phaseRemaining: remainingFromState(state),
+    letterCount: state.letters.length || letterCountForRound(state.round || 1),
+    category: inGame ? state.category : null,
+    letters: inGame ? state.letters.slice() : null,
+    submittedCount: connectedIds.filter(id => state.submissions.some(s => s.playerId === id)).length,
+    entryCount: state.submissions.length,
+    entries: (state.phase === 'reveal' || state.phase === 'vote') && state.publicEntries
+      ? state.publicEntries.map(e => ({ id: e.id, text: e.text }))
+      : null,
+    votesIn: connectedIds.filter(id => !!state.votes[id]).length,
+    chooserId: state.phase === 'category_pick' ? state.chooserId : null,
+    chooserName: state.phase === 'category_pick'
+      ? (state.players[state.chooserId]?.name || state.knownNames[state.chooserId] || 'Host')
+      : null,
+    roundResult: state.phase === 'results' ? publicRoundResult(state.roundResult) : null,
+    suddenDeath: !!state.suddenDeath?.active,
+    winner,
+    you
+  }
+}
+
+function sendPrivateToAll() {
+  if (!session || session.role !== 'host' || !session.state) return
+  const state = session.state
+  for (const [id, p] of Object.entries(state.players)) {
+    if (id === session.selfId || !p.connected) continue
+    session.net.sendSnap(snapshotFor(id), id)
+  }
+}
+
+function broadcast(force = false) {
+  if (!session || session.role !== 'host' || !session.state) return
+  const now = Date.now()
+  if (!force && now - session.lastBroadcast < SNAP_MS) return
+  session.lastBroadcast = now
+  if (session.net) session.net.sendSnap(snapshotFor(null))
+  session.snap = snapshotFor(session.selfId)
+  render()
+}
+
+/* ------------------------------------------------------------------ */
+/* host actions                                                        */
+/* ------------------------------------------------------------------ */
+
+function createRoom() {
+  const nameInput = document.getElementById('name')
+  const name = (nameInput?.value || '').trim().slice(0, 24) || 'Host'
+  saveName(name)
+  const code = genCode()
+  const net = openRoom({ code, id: genId(), broker: 0, fixedBroker: false })
+  session = {
+    role: 'host',
+    code,
+    name,
+    net,
+    selfId: net.myId,
+    brokerIndex: 0,
+    connected: false,
+    snap: null,
+    state: null,
+    lastBroadcast: 0,
+    lastHeartbeat: 0
+  }
+  session.state = createInitialState(code, session.selfId, name)
+  resetRoundUi()
+  lastRenderKey = ''
+  lastPhaseKey = ''
+
+  net.onIntent((msg, from) => hostIntent(from, msg))
+  net.onSnap(() => {})
+  net.onEvent(() => {})
+  net.onOpen(broker => {
+    if (!session || session.role !== 'host') return
+    session.connected = true
+    session.brokerIndex = clampBroker(broker)
+    history.replaceState(null, '', '?room=' + code + '&b=' + session.brokerIndex)
+    session.snap = snapshotFor(session.selfId)
+    lastRenderKey = ''
+    broadcast(true)
+    sendPrivateToAll()
+  })
+  net.onClose(() => {
+    if (!session || session.role !== 'host') return
+    session.connected = false
+    lastRenderKey = ''
+    render()
+  })
+
+  if (hostTimer) clearInterval(hostTimer)
+  hostTimer = setInterval(hostTick, 100)
+  history.replaceState(null, '', '?room=' + code + '&b=0')
+  session.snap = snapshotFor(session.selfId)
+  render()
+  broadcast(true)
+}
+
+function drawCategoryOffers(state) {
+  let available = CATEGORIES.filter(c => !state.usedCategories.includes(c))
+  if (available.length < CATEGORY_OFFERS) {
+    state.usedCategories = state.lastCategory ? [state.lastCategory] : []
+    available = CATEGORIES.filter(c => !state.usedCategories.includes(c))
+  }
+  return shuffle(available).slice(0, CATEGORY_OFFERS)
+}
+
+function hostStartGame() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'lobby') return
+  if (!session.connected) { toast('Still connecting to the relay.'); return }
+  if (Object.values(state.players).filter(p => p.connected).length < MIN_ENTRIES) {
+    toast(`At least ${MIN_ENTRIES} players are needed to start.`)
+    return
+  }
+  for (const id of Object.keys(state.players)) {
+    if (state.scores[id] == null) state.scores[id] = 0
+  }
+  state.round = 0
+  state.previousWinnerId = null
+  state.suddenDeath = null
+  state.winnerId = null
+  state.history = []
+  state.usedCategories = []
+  state.lastCategory = null
+  beginCategoryPick()
+}
+
+function beginCategoryPick() {
+  const state = session.state
+  state.round += 1
+  state.phase = 'category_pick'
+  state.category = null
+  state.letters = []
+  state.phaseDeadline = 0
+  state.submissions = []
+  state.publicEntries = null
+  state.votes = {}
+  state.roundResult = null
+  state.lastRoundPlayerPoints = {}
+  state.categoryOffers = drawCategoryOffers(state)
+  let chooser = state.previousWinnerId
+  if (!chooser || !state.players[chooser] || !state.players[chooser].connected) chooser = session.selfId
+  state.chooserId = chooser
+  state.categoryDeadline = Date.now() + CATEGORY_PICK_MS
+  state.version += 1
+  resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function pickCategoryAs(category) {
+  const state = session.state
+  state.category = category
+  if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
+  state.lastCategory = category
+  state.letters = randomLetters(letterCountForRound(state.round))
+  state.phase = 'submit'
+  state.phaseDeadline = Date.now() + SUBMIT_MS
+  state.submissions = []
+  state.publicEntries = null
+  state.votes = {}
+  state.roundResult = null
+  state.lastRoundPlayerPoints = {}
+  state.submitSeq = 0
+  state.entrySeq = 0
+  state.version += 1
+  resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function pickCategoryAction(category) {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'category_pick') return
+  if (snap.chooserId !== session.selfId) return
+  if (!(currentYou()?.categoryOffers || []).includes(category)) return
+  if (session.role === 'host') pickCategoryAs(category)
+  else session.net.sendIntent({ type: 'pick-category', category }, snap.hostId)
+}
+
+function applyHostSubmit(playerId, text) {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'submit') return
+  if (!state.players[playerId]) return
+  if (state.submissions.some(s => s.playerId === playerId)) {
+    toast('You already submitted this round.')
+    return
+  }
+  if (Date.now() > state.phaseDeadline) {
+    toast('Time is up for this round.')
+    return
+  }
+  const valid = validateEntry(text, state.letters)
+  if (!valid.ok) { toast(valid.error); return }
+  const entry = {
+    id: 'e' + (++state.entrySeq),
+    playerId,
+    text: valid.text,
+    seq: ++state.submitSeq,
+    receivedAt: Date.now()
+  }
+  state.submissions.push(entry)
+  state.version += 1
+  session.net.sendSnap(snapshotFor(playerId), playerId)
+  broadcast(true)
+}
+
+function submitMyEntry(raw) {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'submit') return
+  const valid = validateEntry(raw, snap.letters)
+  if (!valid.ok) { toast(valid.error); return }
+  ui.draft = valid.text
+  if (session.role === 'host') applyHostSubmit(session.selfId, valid.text)
+  else session.net.sendIntent({ type: 'submit', text: valid.text }, snap.hostId)
+}
+
+function closeSubmit() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'submit') return
+  if (state.submissions.length < MIN_ENTRIES) {
+    state.phase = 'results'
+    state.phaseDeadline = 0
+    state.roundResult = {
+      skipped: true,
+      reason: `At least ${MIN_ENTRIES} entries are needed for a vote.`,
+      entries: [],
+      ballots: 0,
+      winnerBonus: 0,
+      winnerPlayerId: null
+    }
+    state.previousWinnerId = null
+    state.lastRoundPlayerPoints = {}
+    state.version += 1
+    lastRenderKey = ''
+    sendPrivateToAll()
+    broadcast(true)
+    return
+  }
+  state.publicEntries = shuffle(state.submissions.map(s => ({ id: s.id, text: s.text })))
+  state.phase = 'reveal'
+  state.phaseDeadline = 0
+  state.version += 1
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function openVote() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'reveal') return
+  state.phase = 'vote'
+  state.votes = {}
+  state.phaseDeadline = Date.now() + VOTE_MS
+  state.version += 1
+  resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function ballotError(state, playerId, ballot) {
+  if (!state.players[playerId]) return 'You are not in this room.'
+  if (state.votes[playerId]) return 'Your votes are already locked in.'
+  if (Date.now() > state.phaseDeadline) return 'Time is up for voting.'
+  const entryIds = (state.publicEntries || []).map(e => e.id)
+  const own = state.submissions.find(s => s.playerId === playerId)?.id || null
+  if (!isValidBallot(ballot, entryIds, own)) {
+    return 'Pick a first and second favourite. Neither can be your own entry.'
+  }
+  return ''
+}
+
+function applyHostVote(playerId, ballot) {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'vote') return
+  const error = ballotError(state, playerId, ballot)
+  if (error) { toast(error); return }
+  const player = state.players[playerId]
+  if (!player) return
+  player.lastSeen = Date.now()
+  state.votes[playerId] = { first: ballot.first, second: ballot.second }
+  state.version += 1
+  session.net.sendSnap(snapshotFor(playerId), playerId)
+  broadcast(true)
+}
+
+function submitMyBallot() {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'vote') return
+  const ballot = { first: ui.voteFirst, second: ui.voteSecond }
+  const own = currentYou()?.ownEntryId || null
+  if (!isValidBallot(ballot, (snap.entries || []).map(e => e.id), own)) {
+    toast('Pick a first and second favourite. Neither can be your own entry.')
+    return
+  }
+  if (session.role === 'host') applyHostVote(session.selfId, ballot)
+  else session.net.sendIntent({ type: 'vote', ballot }, snap.hostId)
+}
+
+function closeVote() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'vote') return
+  const entries = state.submissions
+  const fastest = entries.slice().sort((a, b) => a.seq - b.seq)[0]
+  const result = scoreRound({
+    entries,
+    votes: state.votes,
+    fastestEntryId: fastest ? fastest.id : null,
+    letterCount: state.letters.length
+  })
+  for (const [playerId, pts] of Object.entries(result.playerPoints)) {
+    state.scores[playerId] = (state.scores[playerId] || 0) + pts
+  }
+  state.roundResult = result
+  state.lastRoundPlayerPoints = result.playerPoints
+  state.previousWinnerId = result.winnerPlayerId
+  state.phase = 'results'
+  state.phaseDeadline = 0
+  state.history.push({
+    round: state.round,
+    category: state.category,
+    letters: state.letters.slice(),
+    winnerEntryId: result.winnerEntryId,
+    scores: { ...state.scores }
+  })
+  state.version += 1
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function continueAfterResults() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'results') return
+
+  if (state.suddenDeath?.active) {
+    const candidates = state.suddenDeath.playerIds
+    if (!state.roundResult?.skipped) {
+      const best = Math.max(...candidates.map(id => state.lastRoundPlayerPoints[id] || 0))
+      const roundLeaders = candidates.filter(id => (state.lastRoundPlayerPoints[id] || 0) === best)
+      if (best > 0 && roundLeaders.length === 1) {
+        state.winnerId = roundLeaders[0]
+        state.phase = 'gameover'
+        state.version += 1
+        lastRenderKey = ''
+        sendPrivateToAll()
+        broadcast(true)
+        return
+      }
+      if (roundLeaders.length) state.suddenDeath = { active: true, playerIds: roundLeaders }
+    }
+    beginCategoryPick()
+    return
+  }
+
+  if (!state.roundResult?.skipped) {
+    const standings = standingsFor(state)
+    const topScore = standings[0]?.score || 0
+    if (topScore >= TARGET_SCORE) {
+      const leaders = standings.filter(s => s.score === topScore).map(s => s.id)
+      if (leaders.length === 1) {
+        state.winnerId = leaders[0]
+        state.phase = 'gameover'
+        state.version += 1
+        lastRenderKey = ''
+        sendPrivateToAll()
+        broadcast(true)
+        return
+      }
+      state.suddenDeath = { active: true, playerIds: leaders }
+    }
+  }
+
+  beginCategoryPick()
+}
+
+function playAgain() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  if (state.phase !== 'gameover') return
+  for (const id of Object.keys(state.players)) state.scores[id] = 0
+  state.phase = 'lobby'
+  state.round = 0
+  state.usedCategories = []
+  state.lastCategory = null
+  state.categoryOffers = []
+  state.chooserId = null
+  state.categoryDeadline = 0
+  state.category = null
+  state.letters = []
+  state.phaseDeadline = 0
+  state.submissions = []
+  state.publicEntries = null
+  state.votes = {}
+  state.roundResult = null
+  state.previousWinnerId = null
+  state.lastRoundPlayerPoints = {}
+  state.suddenDeath = null
+  state.winnerId = null
+  state.history = []
+  state.version += 1
+  resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function allConnectedSubmitted(state) {
+  const connected = Object.entries(state.players).filter(([, p]) => p.connected)
+  if (!connected.length) return false
+  return connected.every(([id]) => state.submissions.some(s => s.playerId === id))
+}
+
+function allConnectedVoted(state) {
+  const connected = Object.entries(state.players).filter(([, p]) => p.connected)
+  if (!connected.length) return false
+  return connected.every(([id]) => !!state.votes[id])
+}
+
+function hostTick() {
+  if (!session || session.role !== 'host') return
+  const state = session.state
+  const now = Date.now()
+
+  if (state.phase === 'category_pick') {
+    if (now >= state.categoryDeadline && state.chooserId !== session.selfId) {
+      state.chooserId = session.selfId
+      state.categoryDeadline = now + CATEGORY_PICK_MS
+      state.version += 1
+      lastRenderKey = ''
+      sendPrivateToAll()
+      broadcast(true)
+    } else {
+      broadcast()
+    }
+  } else if (state.phase === 'submit') {
+    if (now >= state.phaseDeadline || allConnectedSubmitted(state)) closeSubmit()
+    else broadcast()
+  } else if (state.phase === 'vote') {
+    if (now >= state.phaseDeadline || allConnectedVoted(state)) closeVote()
+    else broadcast()
+  }
+
+  if (now - session.lastHeartbeat > HEARTBEAT_MS) {
+    session.lastHeartbeat = now
+    broadcast(true)
+  }
+
+  let changed = false
+  for (const [id, p] of Object.entries(state.players)) {
+    if (id === session.selfId) { p.connected = true; p.lastSeen = now; continue }
+    if (!p.connected) {
+      if (now - (p.lastSeen || 0) > STALE_MS) {
+        state.knownNames[id] = p.name || state.knownNames[id] || 'Player'
+        delete state.players[id]
+        if (state.phase === 'category_pick' && state.chooserId === id) {
+          state.chooserId = session.selfId
+          state.categoryDeadline = now + CATEGORY_PICK_MS
+        }
+        changed = true
+      }
+    } else if (now - (p.lastSeen || 0) > DISCONNECT_MS) {
+      p.connected = false
+      changed = true
+    }
+  }
+  if (changed) {
+    state.version += 1
+    lastRenderKey = ''
+    sendPrivateToAll()
+    broadcast(true)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* host intents                                                        */
+/* ------------------------------------------------------------------ */
+
+function hostIntent(rawPeerId, msg) {
+  if (!session || session.role !== 'host' || !msg || typeof msg !== 'object') return
+  const peerId = String(rawPeerId || '')
+  if (!peerId) return
+  const state = session.state
+  const net = session.net
+
+  if (msg.type === 'join') {
+    const name = String(msg.name || 'Guest').slice(0, 24).trim() || 'Guest'
+    let player = state.players[peerId]
+    if (!player) {
+      if (Object.keys(state.players).length >= MAX_PLAYERS) {
+        net.sendEvent({ kind: 'room_full', max: MAX_PLAYERS }, peerId)
+        return
+      }
+      player = state.players[peerId] = { name, connected: true, isHost: false, lastSeen: Date.now() }
+      if (state.scores[peerId] == null) state.scores[peerId] = 0
+    } else {
+      player.name = name
+      player.connected = true
+    }
+    player.lastSeen = Date.now()
+    state.knownNames[peerId] = name
+    state.version += 1
+    net.sendSnap(snapshotFor(peerId), peerId)
+    lastRenderKey = ''
+    broadcast(true)
+  } else if (msg.type === 'ping') {
+    const player = state.players[peerId]
+    if (player) {
+      player.lastSeen = Date.now()
+      if (!player.connected) {
+        player.connected = true
+        state.version += 1
+        broadcast(true)
+      }
+    }
+  } else if (msg.type === 'leave') {
+    const player = state.players[peerId]
+    if (!player) return
+    state.knownNames[peerId] = player.name || state.knownNames[peerId] || 'Player'
+    delete state.players[peerId]
+    if (state.phase === 'category_pick' && state.chooserId === peerId) {
+      state.chooserId = session.selfId
+      state.categoryDeadline = Date.now() + CATEGORY_PICK_MS
+    }
+    state.version += 1
+    lastRenderKey = ''
+    sendPrivateToAll()
+    broadcast(true)
+  } else if (msg.type === 'submit') {
+    if (state.phase !== 'submit') return
+    const player = state.players[peerId]
+    if (!player) return
+    player.lastSeen = Date.now()
+    if (state.submissions.some(s => s.playerId === peerId)) {
+      net.sendEvent({ kind: 'notice', message: 'You already submitted this round.' }, peerId)
+      return
+    }
+    if (Date.now() > state.phaseDeadline) {
+      net.sendEvent({ kind: 'notice', message: 'Time is up for this round.' }, peerId)
+      return
+    }
+    const valid = validateEntry(msg.text, state.letters)
+    if (!valid.ok) {
+      net.sendEvent({ kind: 'notice', message: valid.error }, peerId)
+      return
+    }
+    const entry = {
+      id: 'e' + (++state.entrySeq),
+      playerId: peerId,
+      text: valid.text,
+      seq: ++state.submitSeq,
+      receivedAt: Date.now()
+    }
+    state.submissions.push(entry)
+    state.version += 1
+    net.sendSnap(snapshotFor(peerId), peerId)
+    lastRenderKey = ''
+    broadcast(true)
+  } else if (msg.type === 'vote') {
+    if (state.phase !== 'vote') return
+    const player = state.players[peerId]
+    if (!player) return
+    player.lastSeen = Date.now()
+    const error = ballotError(state, peerId, msg.ballot)
+    if (error) {
+      net.sendEvent({ kind: 'notice', message: error }, peerId)
+      return
+    }
+    state.votes[peerId] = { first: msg.ballot.first, second: msg.ballot.second }
+    state.version += 1
+    net.sendSnap(snapshotFor(peerId), peerId)
+    lastRenderKey = ''
+    broadcast(true)
+  } else if (msg.type === 'pick-category') {
+    if (state.phase !== 'category_pick') return
+    const player = state.players[peerId]
+    if (!player) return
+    player.lastSeen = Date.now()
+    if (peerId !== state.chooserId) return
+    if (!state.categoryOffers.includes(msg.category)) return
+    pickCategoryAs(msg.category)
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* player networking                                                   */
+/* ------------------------------------------------------------------ */
+
+function joinRoomAsPlayer(prefill = {}) {
+  const nameEl = document.getElementById('name')
+  const codeEl = document.getElementById('code')
+  const name = (prefill.name || nameEl?.value || '').trim().slice(0, 24) || 'Guest'
+  const code = String(prefill.code || codeEl?.value || '').trim().toUpperCase()
+  if (code.length < 4) { toast('Enter the room code'); return }
+  saveName(name)
+  const rec = loadPlayerRecord(code)
+  const myPlayerId = prefill.id || rec?.id || genId()
+  const params = new URLSearchParams(location.search)
+  const broker = prefill.broker != null
+    ? clampBroker(prefill.broker)
+    : (params.get('b') != null ? clampBroker(params.get('b')) : 0)
+  const fixedBroker = prefill.fixedBroker != null
+    ? !!prefill.fixedBroker
+    : params.get('b') != null
+  const net = openRoom({ code, id: myPlayerId, broker, fixedBroker })
+
+  session = {
+    role: 'player',
+    code,
+    name,
+    net,
+    selfId: net.myId,
+    broker,
+    snap: null,
+    you: null,
+    snapAt: 0,
+    joined: false,
+    hostGone: false,
+    full: false,
+    joinSlow: false,
+    startedAt: Date.now(),
+    lastSnapTime: 0,
+    lastNudge: 0,
+    netConnected: false,
+    retry: null,
+    ping: null,
+    watch: null
+  }
+  savePlayerRecord(code, name, myPlayerId)
+  resetRoundUi()
+  lastRenderKey = ''
+  lastPhaseKey = ''
+  closeScanner()
+  history.replaceState(null, '', '?room=' + code + (broker ? '&b=' + broker : ''))
+
+  net.onSnap(snap => applySnapshot(snap))
+  net.onEvent(evt => {
+    if (!session || session.role !== 'player' || !evt) return
+    if (evt.kind === 'session_ended') {
+      session.hostGone = true
+      render()
+    } else if (evt.kind === 'room_full') {
+      session.full = true
+      if (session.retry) { clearInterval(session.retry); session.retry = null }
+      render()
+    } else if (evt.kind === 'notice') {
+      toast(evt.message || 'That did not work.')
+    }
+  })
+  net.onIntent(() => {})
+  net.onOpen(() => {
+    if (!session || session.role !== 'player') return
+    session.netConnected = true
+    playerSayHello()
+    render()
+  })
+  net.onClose(() => {
+    if (!session || session.role !== 'player') return
+    session.netConnected = false
+  })
+
+  setTimeout(playerSayHello, 400)
+  session.retry = setInterval(() => {
+    if (!session || session.role !== 'player' || session.hostGone || session.full) return
+    if (!session.joined) playerSayHello()
+  }, 2500)
+  session.ping = setInterval(() => {
+    if (!session || session.role !== 'player' || session.hostGone || session.full) return
+    session.net.sendIntent({ type: 'ping' }, session.snap?.hostId)
+  }, 4000)
+  session.watch = setInterval(checkHostAlive, 1000)
+  render()
+}
+
+function playerSayHello() {
+  if (!session || session.role !== 'player' || session.hostGone || session.full) return
+  const msg = { type: 'join', name: session.name }
+  if (session.snap?.hostId) session.net.sendIntent(msg, session.snap.hostId)
+  else session.net.sendIntent(msg)
+}
+
+function applySnapshot(snap) {
+  if (!session || session.role !== 'player' || session.full || !snap || typeof snap !== 'object') return
+  if (session.hostGone) session.hostGone = false
+  const prev = session.snap
+  if (prev && (prev.round !== snap.round || prev.phase !== snap.phase)) {
+    ui.voteFirst = null
+    ui.voteSecond = null
+    if (snap.phase === 'submit') ui.draft = ''
+  }
+  if (prev && prev.round !== snap.round) session.you = null
+  if (snap.you) session.you = snap.you
+  const wasJoined = session.joined
+  session.snap = snap
+  session.snapAt = performance.now()
+  session.lastSnapTime = Date.now()
+  session.joinSlow = false
+  session.joined = Array.isArray(snap.players) && snap.players.some(p => p.id === session.selfId)
+  if (wasJoined && !session.joined) playerSayHello()
+  render()
+}
+
+function checkHostAlive() {
+  if (!session || session.role !== 'player' || session.hostGone || session.full) return
+  if (!session.joined) {
+    if (!session.joinSlow && Date.now() - session.startedAt > 12000) {
+      session.joinSlow = true
+      render()
+    }
+    return
+  }
+  if (document.hidden || !session.lastSnapTime) return
+  const stale = Date.now() - session.lastSnapTime
+  if (stale < 8000) return
+  if (Date.now() - (session.lastNudge || 0) > 2500) {
+    session.lastNudge = Date.now()
+    playerSayHello()
+  }
+  if (stale > 30000) {
+    session.hostGone = true
+    render()
+  }
+}
+
+function resumePlayer() {
+  if (!session || session.role !== 'player' || session.hostGone || session.full) return
+  session.lastSnapTime = Date.now()
+  session.lastNudge = Date.now()
+  playerSayHello()
+}
+
+/* ------------------------------------------------------------------ */
+/* leaving                                                             */
+/* ------------------------------------------------------------------ */
+
+function leaveRoom() {
+  if (!session) { renderHome(); return }
+  const old = session
+  try {
+    if (old.net) {
+      if (old.role === 'host') old.net.sendEvent({ kind: 'session_ended', reason: 'host_left' })
+      else old.net.sendIntent({ type: 'leave' }, old.snap?.hostId)
+      const net = old.net
+      setTimeout(() => { try { net.close() } catch (e) {} }, 250)
+    }
+  } catch (e) {}
+  if (hostTimer) { clearInterval(hostTimer); hostTimer = null }
+  if (old.retry) clearInterval(old.retry)
+  if (old.watch) clearInterval(old.watch)
+  if (old.ping) clearInterval(old.ping)
+  try { if (old.role === 'player') localStorage.removeItem(playerKey(old.code)) } catch (e) {}
+  session = null
+  resetRoundUi()
+  lastRenderKey = ''
+  lastPhaseKey = ''
+  history.replaceState(null, '', location.pathname)
+  renderHome()
+}
+
+/* ------------------------------------------------------------------ */
+/* render helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+function playerListHtml(snap) {
+  return snap.players.map(p => {
+    const status = p.connected ? '' : '<span class="offline">offline</span>'
+    return `
+      <li class="player-row ${p.connected ? '' : 'is-offline'} ${p.id === myId() ? 'is-me' : ''}">
+        <span class="avatar">${esc(initials(p.name))}</span>
+        <span class="player-name">${esc(p.name)}${p.id === myId() ? ' <em>You</em>' : ''}${p.isHost ? ' <em>Host</em>' : ''}</span>
+        ${status}
+      </li>`
+  }).join('')
+}
+
+function standingsHtml(snap, showGoal = false) {
+  return `<ol class="standings">${snap.standings.map((p, index) => `
+    <li class="stand-row ${p.id === myId() ? 'is-me' : ''} ${p.connected ? '' : 'is-offline'}">
+      <span class="rank">${index + 1}</span>
+      <span class="avatar small">${esc(initials(p.name))}</span>
+      <span class="stand-name">${esc(p.name)}${p.isHost ? ' <em>Host</em>' : ''}</span>
+      <span class="stand-score">${p.score}${showGoal ? `<small> / ${snap.targetScore}</small>` : ''}</span>
+    </li>`).join('')}</ol>`
+}
+
+function timerBlock() {
+  return `
+    <div class="timer" data-timer>
+      <div class="timer-head"><span class="timer-num" data-time-num>--</span><span class="timer-unit">sec</span></div>
+      <div class="timer-track"><div class="timer-fill"></div></div>
+    </div>`
+}
+
+function topbarHtml(snap) {
+  return `
+    <header class="topbar">
+      <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrophone</span></div>
+      <div class="topbar-chips">
+        <span class="chip">Round ${snap.round}</span>
+        <span class="chip soft">${snap.letterCount} letters</span>
+      </div>
+      <button class="btn ghost tiny" data-action="leave">Leave</button>
+    </header>`
+}
+
+function entryCardText(entry, label = '') {
+  return `<p class="entry-text">${label ? `<span class="entry-label">${esc(label)}</span>` : ''}${renderEntryText(entry.text)}</p>`
+}
+
+function draftStatus(text, letters) {
+  if (!String(text || '').trim()) {
+    return { ok: true, message: `Write ${letters.length} words. Each one starts with ${letters.join(' · ')}.` }
+  }
+  const check = validateEntry(text, letters)
+  if (check.ok) return { ok: true, message: 'Looks good. Ready to submit.' }
+  return { ok: false, message: check.error }
+}
+
+/* ------------------------------------------------------------------ */
+/* screens                                                             */
+/* ------------------------------------------------------------------ */
+
+function renderConnecting() {
+  const key = `connecting|${session.netConnected ? 'on' : 'off'}|${session.joinSlow ? 'slow' : 'fast'}`
+  if (lastRenderKey === key) return
+  lastRenderKey = key
+  app.innerHTML = `
+    <div class="screen center-screen">
+      <div class="panel message-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="eyebrow">Room ${esc(session.code)}</div>
+        <h2>${session.netConnected ? 'Finding the host...' : 'Connecting to the relay...'}</h2>
+        <p>${session.joinSlow
+          ? 'Still looking for this room. Check the code, or ask the host to show the QR again.'
+          : 'Your phone is joining the room. This usually takes a moment.'}</p>
+        <button class="btn ghost" data-action="leave">Cancel</button>
+      </div>
+    </div>`
+}
+
+function renderFull() {
+  if (lastRenderKey === 'full') return
+  lastRenderKey = 'full'
+  app.innerHTML = `
+    <div class="screen center-screen">
+      <div class="panel message-card">
+        <div class="big-icon">🚪</div>
+        <div class="eyebrow">Room ${esc(session.code)}</div>
+        <h2>This room is full</h2>
+        <p>The host set the limit to ${MAX_PLAYERS} players. Ask them to free a spot, then try again.</p>
+        <button class="btn primary" data-action="leave">Back to home</button>
+      </div>
+    </div>`
+}
+
+function renderHostGone() {
+  if (lastRenderKey === 'host-gone') return
+  lastRenderKey = 'host-gone'
+  app.innerHTML = `
+    <div class="screen center-screen">
+      <div class="panel message-card">
+        <div class="big-icon">👋</div>
+        <h2>The host left</h2>
+        <p>This session has ended. Start a new room when everyone is ready for another game.</p>
+        <button class="btn primary" data-action="leave">Back to home</button>
+      </div>
+    </div>`
+}
+
+function renderLobby(snap) {
+  const isHost = session.role === 'host'
+  const connected = isHost ? session.connected : session.netConnected
+  const connectedCount = snap.connectedCount
+  const canStart = connectedCount >= MIN_ENTRIES && connected
+  const hostJoinPanel = isHost
+    ? `
+      <section class="panel join-panel">
+        <div class="eyebrow">Room code</div>
+        <div class="room-code" aria-label="Room code ${esc(snap.code)}">${esc(snap.code)}</div>
+        <button class="qr-box" data-action="show-qr" aria-label="Show the full-size room QR code">
+          <div id="qr" class="qr-code"></div>
+        </button>
+        <p class="hint center">Scan with a phone camera, or enter the code at this site.</p>
+        <div class="relay-pill ${connected ? 'live' : 'waiting'}">
+          <span class="dot"></span>${connected ? 'Relay live' : 'Connecting to relay...'}
+        </div>
+      </section>`
+    : `
+      <section class="panel join-panel player-joined-panel">
+        <div class="big-check">✓</div>
+        <div class="eyebrow">You're in</div>
+        <h2>Room ${esc(snap.code)}</h2>
+        <p class="hint center">Keep this tab open. If your phone sleeps, come back here and you'll rejoin automatically.</p>
+        <div class="relay-pill ${connected ? 'live' : 'waiting'}"><span class="dot"></span>${connected ? 'Connected' : 'Connecting...'}</div>
+      </section>`
+
+  return `
+    <div class="screen lobby">
+      <header class="topbar lobby-topbar">
+        <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrophone</span></div>
+        <button class="btn ghost tiny" data-action="leave">Leave</button>
+      </header>
+      <div class="lobby-grid">
+        ${hostJoinPanel}
+        <section class="panel players-panel">
+          <div class="panel-head">
+            <div><div class="eyebrow">Lobby</div><h2>Players</h2></div>
+            <span class="count-pill">${snap.players.length} / ${snap.maxPlayers}</span>
+          </div>
+          <ul class="player-list">${playerListHtml(snap)}</ul>
+          ${isHost ? `
+            <button class="btn primary big start-btn" data-action="start-game" ${canStart ? '' : 'disabled'}>Start game</button>
+            <p class="hint center">${connectedCount < MIN_ENTRIES
+              ? `At least ${MIN_ENTRIES} players are needed to start.`
+              : !connected ? 'Waiting for the relay connection.' : 'You can start now. Late joiners can still play.'}</p>
+          ` : `
+            <div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to start</div>
+            <p class="hint center">You can join mid-game. You'll be able to vote in the current round.</p>
+          `}
+        </section>
+      </div>
+      <div class="lobby-rules">
+        <span><b>60s</b> to write a backronym</span>
+        <span><b>2 pts</b> for a 1st-place vote</span>
+        <span><b>1 pt</b> for a 2nd-place vote</span>
+        <span><b>30 pts</b> wins the game</span>
+      </div>
+    </div>`
+}
+
+function renderCategoryPick(snap, you) {
+  const isChooser = snap.chooserId === myId()
+  const offers = you?.categoryOffers || []
+  const waitingName = snap.chooserName || 'The host'
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Round ${snap.round} · ${snap.letterCount} letters${snap.suddenDeath ? ' · Sudden death' : ''}</div>
+            <h1>${isChooser ? 'Pick a category' : `${waitingName} is picking`}</h1>
+            <p class="phase-sub">${isChooser ? 'The host offers three. Choose the theme for this round.' : 'The next category is on its way.'}</p>
+          </div>
+          ${timerBlock()}
+        </div>
+        ${isChooser ? `
+          <div class="category-grid">
+            ${offers.map(cat => `
+              <button class="category-card" data-action="pick-category" data-value="${esc(cat)}">
+                <span>${esc(cat)}</span><b aria-hidden="true">→</b>
+              </button>`).join('')}
+          </div>`
+        : `
+          <div class="panel waiting-card">
+            <div class="waiting-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <h2>${esc(waitingName)} has 20 seconds</h2>
+            <p>If they don't choose in time, the host picks instead.</p>
+          </div>`}
+        ${session.role === 'host' && !isChooser ? `
+          <div class="host-controls"><span class="host-note">You're the host. You'll take over if the winner doesn't choose.</span></div>` : ''}
+      </main>
+    </div>`
+}
+
+function renderSubmit(snap, you) {
+  const own = you?.submission
+  const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Round ${snap.round}${snap.suddenDeath ? ' · Sudden death' : ''}</div>
+            <h1>${esc(snap.category)}</h1>
+            <p class="phase-sub">Build a backronym with these letters.</p>
+          </div>
+          ${timerBlock()}
+        </div>
+        <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
+          ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
+        </div>
+        ${own ? `
+          <section class="panel locked-card">
+            <div class="check-badge">✓</div>
+            <div class="locked-copy">
+              <div class="eyebrow">Submitted</div>
+              <p class="entry-text large">${renderEntryText(own.text)}</p>
+              <p class="hint">${snap.submittedCount} of ${snap.connectedCount} players are in. You can relax until the timer ends.</p>
+            </div>
+          </section>`
+        : `
+          <form class="entry-form" data-form="submit-entry" autocomplete="off">
+            <label class="sr-only" for="entry-input">Your backronym</label>
+            <input id="entry-input" name="entry" type="text" maxlength="80" autocapitalize="words" spellcheck="false"
+              placeholder="${esc((snap.letters || []).map(l => l + '...').join(' '))}" value="${esc(ui.draft)}">
+            <div id="draft-check" class="draft-check ${status.ok ? '' : 'bad'}">${esc(status.message)}</div>
+            <button class="btn primary big" type="submit">Submit backronym</button>
+          </form>`}
+        <div class="phase-foot">
+          <span class="stat">${snap.submittedCount} of ${snap.connectedCount} in</span>
+          ${session.role === 'host' ? `
+            <button class="btn ghost small" data-action="host-close-submit">Close submissions early</button>` : ''}
+        </div>
+      </main>
+    </div>`
+}
+
+function renderReveal(snap, you) {
+  const entries = snap.entries || []
+  const own = you?.ownEntryId || null
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Round ${snap.round} · Reveal</div>
+            <h1>${esc(snap.category)}</h1>
+            <p class="phase-sub">${entries.length} anonymous backronyms. Read them before voting opens.</p>
+          </div>
+          <span class="letter-badge">${esc((snap.letters || []).join(' '))}</span>
+        </div>
+        <div class="entry-list">
+          ${entries.map((entry, index) => `
+            <article class="entry-card reveal-card ${entry.id === own ? 'own' : ''}">
+              <div class="entry-top">
+                <span class="entry-index">Entry ${index + 1}</span>
+                ${entry.id === own ? '<span class="tag">Yours</span>' : ''}
+              </div>
+              <p class="entry-text">${renderEntryText(entry.text)}</p>
+            </article>`).join('')}
+        </div>
+        ${session.role === 'host' ? `
+          <div class="host-controls">
+            <button class="btn primary big" data-action="host-open-vote">Start 30-second voting</button>
+          </div>` : `
+          <div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to open voting</div>`}
+      </main>
+    </div>`
+}
+
+function renderVote(snap, you) {
+  const entries = snap.entries || []
+  const own = you?.ownEntryId || null
+  const ballot = you?.ballot || null
+  const first = ballot?.first || ui.voteFirst
+  const second = ballot?.second || ui.voteSecond
+  const complete = !!(first && second && first !== second)
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
+            <h1>${ballot ? 'Votes locked in' : 'Pick your favourites'}</h1>
+            <p class="phase-sub">${ballot
+              ? 'Waiting for the other players to finish.'
+              : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
+          </div>
+          ${timerBlock()}
+        </div>
+        ${ballot ? `
+          <div class="locked-strip"><span class="check-badge small">✓</span> Ballot submitted · ${snap.votesIn} vote${snap.votesIn === 1 ? '' : 's'} in</div>` : ''}
+        <div class="entry-list">
+          ${entries.map((entry, index) => {
+            const isOwn = entry.id === own
+            const isFirst = entry.id === first
+            const isSecond = entry.id === second
+            return `
+              <article class="entry-card vote-card ${isOwn ? 'own' : ''} ${isFirst ? 'picked-first' : ''} ${isSecond ? 'picked-second' : ''}">
+                <div class="entry-top">
+                  <span class="entry-index">Entry ${index + 1}</span>
+                  ${isOwn ? '<span class="tag">Your entry</span>' : ''}
+                </div>
+                <p class="entry-text">${renderEntryText(entry.text)}</p>
+                <div class="vote-actions">
+                  <button class="vote-btn first ${isFirst ? 'active' : ''}" data-action="pick-vote" data-value="${esc(entry.id)}" data-slot="first"
+                    ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isFirst}">
+                    <span>1st</span><small>+2</small>
+                  </button>
+                  <button class="vote-btn second ${isSecond ? 'active' : ''}" data-action="pick-vote" data-value="${esc(entry.id)}" data-slot="second"
+                    ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isSecond}">
+                    <span>2nd</span><small>+1</small>
+                  </button>
+                </div>
+              </article>`
+          }).join('')}
+        </div>
+        ${!ballot ? `
+          <div class="vote-submit">
+            <p class="hint center">${!first ? 'Pick your first favourite.' : !second ? 'Now pick a different second favourite.' : 'Ready. Both choices are locked once you submit.'}</p>
+            <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>Lock in my votes</button>
+          </div>` : ''}
+        <div class="phase-foot">
+          <span class="stat">${snap.votesIn} of ${snap.connectedCount} voted</span>
+          ${session.role === 'host' ? `
+            <button class="btn ghost small" data-action="host-close-vote">Close voting early</button>` : ''}
+        </div>
+      </main>
+    </div>`
+}
+
+function renderResults(snap) {
+  const rr = snap.roundResult
+  if (!rr) return ''
+  if (rr.skipped) {
+    return `
+      <div class="screen game-screen">
+        ${topbarHtml(snap)}
+        <main class="phase">
+          <div class="panel message-card result-skip">
+            <div class="big-icon">🤷</div>
+            <div class="eyebrow">Round ${snap.round} · ${esc(snap.category || '')}</div>
+            <h2>No vote this round</h2>
+            <p>${esc(rr.reason || 'Not enough entries.')} No points were awarded.</p>
+            ${session.role === 'host'
+              ? '<button class="btn primary big" data-action="host-continue">Continue</button>'
+              : '<div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to continue</div>'}
+          </div>
+          <section class="panel standings-panel">
+            <div class="eyebrow">Standings</div>
+            ${standingsHtml(snap, true)}
+          </section>
+        </main>
+      </div>`
+  }
+  const winner = rr.entries.find(e => e.winner)
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <div class="phase-head">
+          <div>
+            <div class="eyebrow">Round ${snap.round} results · ${esc(snap.category || '')}</div>
+            <h1>${winner ? 'Best backronym' : 'No votes cast'}</h1>
+            <p class="phase-sub">${snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
+          </div>
+          <span class="letter-badge">${esc((snap.letters || []).join(' '))}</span>
+        </div>
+        ${winner ? `
+          <section class="winner-banner">
+            <div class="crown" aria-hidden="true">★</div>
+            <div class="eyebrow">Round winner · anonymously</div>
+            <p class="entry-text xlarge">${renderEntryText(winner.text)}</p>
+            <div class="winner-bonus">+${rr.winnerBonus} round bonus</div>
+          </section>` : ''}
+        <div class="entry-list result-list">
+          ${rr.entries.map((entry, index) => `
+            <article class="entry-card result-card ${entry.winner ? 'is-winner' : ''}">
+              <div class="entry-top">
+                <span class="entry-index">Entry ${index + 1}</span>
+                ${entry.winner ? '<span class="tag gold">Round winner</span>' : ''}
+              </div>
+              <p class="entry-text">${renderEntryText(entry.text)}</p>
+              <div class="score-chips">
+                <span>1st × ${entry.first}</span>
+                <span>2nd × ${entry.second}</span>
+                ${entry.speedBonus ? '<span class="chip-speed">Fastest +3</span>' : ''}
+                ${entry.winnerBonus ? `<span class="chip-winner">Winner +${entry.winnerBonus}</span>` : ''}
+              </div>
+              <div class="result-total"><b>${entry.total}</b> pts</div>
+            </article>`).join('')}
+        </div>
+        <section class="panel standings-panel">
+          <div class="panel-head"><div><div class="eyebrow">Race to ${snap.targetScore}</div><h2>Standings</h2></div></div>
+          ${standingsHtml(snap, true)}
+        </section>
+        <div class="host-controls">
+          ${session.role === 'host'
+            ? '<button class="btn primary big" data-action="host-continue">Continue</button>'
+            : '<div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to continue</div>'}
+        </div>
+      </main>
+    </div>`
+}
+
+function renderGameOver(snap) {
+  const winner = snap.winner
+  const confetti = Array.from({ length: 22 }, (_, i) => {
+    const hue = (i * 47) % 360
+    return `<i style="--x:${(i * 37) % 100}%;--d:${(i % 7) * 0.28}s;--s:${(i % 5) * 0.16 + 0.5}s;--c:hsl(${hue} 90% 62%)"></i>`
+  }).join('')
+  return `
+    <div class="screen gameover-screen">
+      <div class="confetti" aria-hidden="true">${confetti}</div>
+      ${topbarHtml(snap)}
+      <main class="phase gameover-phase">
+        <section class="gameover-hero">
+          <div class="trophy" aria-hidden="true">🏆</div>
+          <div class="eyebrow">${snap.suddenDeath ? 'Sudden death winner' : `First to ${snap.targetScore}`}</div>
+          <h1>${esc(winner?.name || 'We have a winner')} wins!</h1>
+          <p class="lede">${winner ? `${winner.score} points. Quick wit, questionable phrases, a worthy champion.` : 'Game over.'}</p>
+        </section>
+        <section class="panel standings-panel final-panel">
+          <div class="panel-head"><div><div class="eyebrow">Final scores</div><h2>Standings</h2></div></div>
+          ${standingsHtml(snap)}
+          ${session.role === 'host' ? `
+            <button class="btn primary big" data-action="play-again">Play again in this room</button>
+            <p class="hint center">Everyone stays in the lobby and scores reset to zero.</p>` : `
+            <div class="waiting-strip"><span class="pulse-dot"></span>Waiting for the host to start a rematch</div>`}
+        </section>
+      </main>
+    </div>`
+}
+
+/* ------------------------------------------------------------------ */
+/* main render                                                         */
+/* ------------------------------------------------------------------ */
+
+function render() {
+  if (!session) { renderHome(); return }
+  if (session.role === 'player') {
+    if (session.full) { renderFull(); return }
+    if (session.hostGone) { renderHostGone(); return }
+    const snap = session.snap
+    if (!snap) { renderConnecting(); return }
+  }
+  const snap = session.snap
+  if (!snap) { renderConnecting(); return }
+
+  const phaseKey = `${snap.round}:${snap.phase}`
+  if (phaseKey !== lastPhaseKey) {
+    lastPhaseKey = phaseKey
+    ui.voteFirst = null
+    ui.voteSecond = null
+    if (snap.phase !== 'submit') ui.draft = ''
+    else ui.draft = ''
+  }
+
+  const you = currentYou()
+  const key = [
+    session.role,
+    snap.version,
+    snap.phase,
+    snap.round,
+    you?.ownEntryId || '',
+    you?.submission?.id || '',
+    you?.ballot?.first || '',
+    you?.ballot?.second || '',
+    (you?.categoryOffers || []).join(','),
+    ui.voteFirst || '',
+    ui.voteSecond || '',
+    session.role === 'host' ? (session.connected ? 'live' : 'wait') : '',
+    session.role === 'player' ? (session.joinSlow ? 'slow' : 'ok') : ''
+  ].join('|')
+  if (key === lastRenderKey) return
+  lastRenderKey = key
+
+  let html = ''
+  if (snap.phase === 'lobby') html = renderLobby(snap)
+  else if (snap.phase === 'category_pick') html = renderCategoryPick(snap, you)
+  else if (snap.phase === 'submit') html = renderSubmit(snap, you)
+  else if (snap.phase === 'reveal') html = renderReveal(snap, you)
+  else if (snap.phase === 'vote') html = renderVote(snap, you)
+  else if (snap.phase === 'results') html = renderResults(snap)
+  else if (snap.phase === 'gameover') html = renderGameOver(snap)
+  else html = renderConnecting()
+
+  app.innerHTML = html
+  requestAnimationFrame(afterRender)
+  updateDynamic()
+}
+
+function afterRender() {
+  if (!session) { focusHomeInput(); return }
+  const snap = session.snap
+  if (!snap) return
+  if (session.role === 'host' && snap.phase === 'lobby') drawInlineQr()
+  if (snap.phase === 'submit') {
+    const input = document.getElementById('entry-input')
+    if (input && input.value !== ui.draft) input.value = ui.draft
+  }
+}
+
+function updateDynamic() {
+  if (!session) return
+  const snap = currentSnap()
+  if (!snap) return
+  const remaining = remainingForView()
+  const timer = document.querySelector('[data-timer]')
+  if (!timer) return
+  const total = phaseTotal(snap.phase)
+  const seconds = Math.max(0, Math.ceil(remaining / 1000))
+  const num = timer.querySelector('[data-time-num]')
+  if (num && num.textContent !== String(seconds)) num.textContent = String(seconds)
+  const fill = timer.querySelector('.timer-fill')
+  if (fill) {
+    const pct = total > 0 ? Math.max(0, Math.min(100, (remaining / total) * 100)) : 0
+    fill.style.width = pct.toFixed(1) + '%'
+  }
+  timer.classList.toggle('urgent', remaining > 0 && remaining <= 10000)
+  timer.classList.toggle('done', remaining <= 0)
+}
+
+/* ------------------------------------------------------------------ */
+/* player actions                                                      */
+/* ------------------------------------------------------------------ */
+
+function pickVote(entryId, slot) {
+  const snap = currentSnap()
+  if (!session || !snap || snap.phase !== 'vote') return
+  if (currentYou()?.ballot) return
+  if (currentYou()?.ownEntryId === entryId) return
+  if (slot === 'first') {
+    if (ui.voteFirst === entryId) ui.voteFirst = null
+    else {
+      ui.voteFirst = entryId
+      if (ui.voteSecond === entryId) ui.voteSecond = null
+    }
+  } else if (slot === 'second') {
+    if (ui.voteSecond === entryId) ui.voteSecond = null
+    else {
+      ui.voteSecond = entryId
+      if (ui.voteFirst === entryId) ui.voteFirst = null
+    }
+  }
+  render()
+}
+
+function handleAction(action, value, extra) {
+  if (!action) return
+  switch (action) {
+    case 'create-room': return createRoom()
+    case 'join-room': return joinRoomAsPlayer()
+    case 'scan-qr': return openScanner()
+    case 'leave': return leaveRoom()
+    case 'show-qr': return showQrFull()
+    case 'start-game': return hostStartGame()
+    case 'pick-category': return pickCategoryAction(value)
+    case 'host-close-submit':
+      if (session?.role === 'host') closeSubmit()
+      return
+    case 'host-open-vote':
+      if (session?.role === 'host') openVote()
+      return
+    case 'host-close-vote':
+      if (session?.role === 'host') closeVote()
+      return
+    case 'host-continue':
+      if (session?.role === 'host') continueAfterResults()
+      return
+    case 'play-again':
+      if (session?.role === 'host') playAgain()
+      return
+    case 'pick-vote': return pickVote(value, extra)
+    case 'cast-vote': return submitMyBallot()
+  }
+}
+
+app.addEventListener('click', e => {
+  const target = e.target.closest('[data-action]')
+  if (!target || !app.contains(target)) return
+  if (target.disabled) return
+  handleAction(target.dataset.action, target.dataset.value, target.dataset.slot)
+})
+
+app.addEventListener('submit', e => {
+  const form = e.target.closest('[data-form="submit-entry"]')
+  if (!form) return
+  e.preventDefault()
+  const input = document.getElementById('entry-input')
+  const text = input ? input.value : ''
+  submitMyEntry(text)
+})
+
+app.addEventListener('input', e => {
+  if (e.target && e.target.id === 'entry-input') {
+    ui.draft = e.target.value
+    const snap = currentSnap()
+    const checkEl = document.getElementById('draft-check')
+    if (checkEl && snap?.letters) {
+      const status = draftStatus(ui.draft, snap.letters)
+      checkEl.textContent = status.message
+      checkEl.classList.toggle('bad', !status.ok)
+    }
+  }
+})
+
+app.addEventListener('keydown', e => {
+  if (e.target?.id === 'name' && e.key === 'Enter') {
+    e.preventDefault()
+    document.getElementById('code')?.focus()
+  } else if (e.target?.id === 'code' && e.key === 'Enter') {
+    e.preventDefault()
+    handleAction('join-room')
+  }
+})
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) resumePlayer()
+})
+window.addEventListener('focus', resumePlayer)
+
+/* ------------------------------------------------------------------ */
+/* boot                                                                */
+/* ------------------------------------------------------------------ */
+
+renderHome()
+
+setInterval(() => {
+  updateDynamic()
+}, 250)
+
+try {
+  const params = new URLSearchParams(location.search)
+  const bootCode = (params.get('room') || '').toUpperCase()
+  if (bootCode) {
+    const rec = loadPlayerRecord(bootCode)
+    if (rec) {
+      const nameEl = document.getElementById('name')
+      if (nameEl && rec.name) nameEl.value = rec.name
+      joinRoomAsPlayer({
+        name: rec.name || loadName() || 'Guest',
+        code: bootCode,
+        id: rec.id,
+        broker: params.get('b') != null ? clampBroker(params.get('b')) : 0,
+        fixedBroker: params.get('b') != null
+      })
+    }
+  }
+} catch (e) {}
