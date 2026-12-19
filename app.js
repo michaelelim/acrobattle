@@ -3,7 +3,7 @@ import { CATEGORIES } from './categories.js'
 import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, CATEGORY_PICK_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
-  shuffle, validateEntry, isValidBallot, scoreRound
+  submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
 } from './rules.js'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
 
@@ -102,8 +102,9 @@ function currentYou() {
   return session.role === 'host' ? session.snap?.you : session.you
 }
 
-function phaseTotal(phase) {
-  if (phase === 'submit') return SUBMIT_MS
+function phaseTotal(snap) {
+  const phase = snap?.phase
+  if (phase === 'submit') return submitMsForLetters((snap.letters || []).length || 3)
   if (phase === 'vote') return VOTE_MS
   if (phase === 'category_pick') return CATEGORY_PICK_MS
   return 0
@@ -154,7 +155,7 @@ function renderHome() {
           <p class="lede">Three letters. One phrase. Sixty seconds. A backronym battle for quick wits.</p>
           <div class="steps">
             <div><b>1</b><span>Pick a category</span></div>
-            <div><b>2</b><span>Build a backronym in 60 seconds</span></div>
+            <div><b>2</b><span>Build a backronym in 60s, plus 10s per extra letter</span></div>
             <div><b>3</b><span>Vote anonymously for your favourites</span></div>
             <div><b>4</b><span>First to 30 points wins</span></div>
           </div>
@@ -637,7 +638,7 @@ function pickCategoryAs(category) {
   state.lastCategory = category
   state.letters = randomLetters(letterCountForRound(state.round))
   state.phase = 'submit'
-  state.phaseDeadline = Date.now() + SUBMIT_MS
+  state.phaseDeadline = Date.now() + submitMsForLetters(state.letters.length)
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
@@ -703,12 +704,12 @@ function closeSubmit() {
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'submit') return
-  if (state.submissions.length < MIN_ENTRIES) {
+  if (state.submissions.length === 0) {
     state.phase = 'results'
     state.phaseDeadline = 0
     state.roundResult = {
       skipped: true,
-      reason: `At least ${MIN_ENTRIES} entries are needed for a vote.`,
+      reason: 'No backronyms were submitted.',
       entries: [],
       ballots: 0,
       winnerBonus: 0,
@@ -723,6 +724,18 @@ function closeSubmit() {
     return
   }
   state.publicEntries = shuffle(state.submissions.map(s => ({ id: s.id, text: s.text })))
+  if (state.submissions.length === 1) {
+    // Only one entry: it wins the round automatically, with no vote.
+    state.votes = {}
+    const result = scoreRound({
+      entries: state.submissions,
+      votes: {},
+      fastestEntryId: null,
+      letterCount: state.letters.length
+    })
+    finishRound(result)
+    return
+  }
   state.phase = 'vote'
   state.votes = {}
   state.phaseDeadline = Date.now() + VOTE_MS
@@ -740,7 +753,9 @@ function ballotError(state, playerId, ballot) {
   const entryIds = (state.publicEntries || []).map(e => e.id)
   const own = state.submissions.find(s => s.playerId === playerId)?.id || null
   if (!isValidBallot(ballot, entryIds, own)) {
-    return 'Pick a first and second favourite. Neither can be your own entry.'
+    return entryIds.length <= 2
+      ? 'Pick a first favourite. You cannot vote for your own entry.'
+      : 'Pick a first and second favourite. Neither can be your own entry.'
   }
   return ''
 }
@@ -754,7 +769,7 @@ function applyHostVote(playerId, ballot) {
   const player = state.players[playerId]
   if (!player) return
   player.lastSeen = Date.now()
-  state.votes[playerId] = { first: ballot.first, second: ballot.second }
+  state.votes[playerId] = { first: ballot.first, second: ballot.second || null }
   state.version += 1
   session.net.sendSnap(snapshotFor(playerId), playerId)
   broadcast(true)
@@ -763,10 +778,14 @@ function applyHostVote(playerId, ballot) {
 function submitMyBallot() {
   const snap = currentSnap()
   if (!session || !snap || snap.phase !== 'vote') return
-  const ballot = { first: ui.voteFirst, second: ui.voteSecond }
+  const entryIds = (snap.entries || []).map(e => e.id)
+  const firstOnly = entryIds.length <= 2
+  const ballot = { first: ui.voteFirst, second: firstOnly ? null : ui.voteSecond }
   const own = currentYou()?.ownEntryId || null
-  if (!isValidBallot(ballot, (snap.entries || []).map(e => e.id), own)) {
-    toast('Pick a first and second favourite. Neither can be your own entry.')
+  if (!isValidBallot(ballot, entryIds, own)) {
+    toast(firstOnly
+      ? 'Pick a first favourite. You cannot vote for your own entry.'
+      : 'Pick a first and second favourite. Neither can be your own entry.')
     return
   }
   if (session.role === 'host') applyHostVote(session.selfId, ballot)
@@ -785,6 +804,11 @@ function closeVote() {
     fastestEntryId: fastest ? fastest.id : null,
     letterCount: state.letters.length
   })
+  finishRound(result)
+}
+
+function finishRound(result) {
+  const state = session.state
   for (const [playerId, pts] of Object.entries(result.playerPoints)) {
     state.scores[playerId] = (state.scores[playerId] || 0) + pts
   }
@@ -1044,7 +1068,7 @@ function hostIntent(rawPeerId, msg) {
       net.sendEvent({ kind: 'notice', message: error }, peerId)
       return
     }
-    state.votes[peerId] = { first: msg.ballot.first, second: msg.ballot.second }
+    state.votes[peerId] = { first: msg.ballot.first, second: msg.ballot.second || null }
     state.version += 1
     net.sendSnap(snapshotFor(peerId), peerId)
     lastRenderKey = ''
@@ -1398,7 +1422,7 @@ function renderLobby(snap) {
         </section>
       </div>
       <div class="lobby-rules">
-        <span><b>60s</b> to write a backronym</span>
+        <span><b>60s+</b> to write a backronym (+10s per extra letter)</span>
         <span><b>2 pts</b> for a 1st-place vote</span>
         <span><b>1 pt</b> for a 2nd-place vote</span>
         <span><b>30 pts</b> wins the game</span>
@@ -1487,11 +1511,12 @@ function renderSubmit(snap, you) {
 
 function renderVote(snap, you) {
   const entries = snap.entries || []
+  const firstOnly = entries.length <= 2
   const own = you?.ownEntryId || null
   const ballot = you?.ballot || null
   const first = ballot?.first || ui.voteFirst
-  const second = ballot?.second || ui.voteSecond
-  const complete = !!(first && second && first !== second)
+  const second = firstOnly ? null : (ballot?.second || ui.voteSecond)
+  const complete = firstOnly ? !!first : !!(first && second && first !== second)
   return `
     <div class="screen game-screen">
       ${topbarHtml(snap)}
@@ -1499,10 +1524,12 @@ function renderVote(snap, you) {
         <div class="phase-head">
           <div>
             <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
-            <h1>${ballot ? 'Votes locked in' : 'Pick your favourites'}</h1>
+            <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
             <p class="phase-sub">${ballot
               ? 'Waiting for the other players to finish.'
-              : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
+              : firstOnly
+                ? 'Two entries this round, so choose a 1st favourite only. You cannot vote for your own entry.'
+                : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
           </div>
           ${timerBlock()}
         </div>
@@ -1525,18 +1552,21 @@ function renderVote(snap, you) {
                     ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isFirst}">
                     <span>1st</span><small>+2</small>
                   </button>
+                  ${firstOnly ? '' : `
                   <button class="vote-btn second ${isSecond ? 'active' : ''}" data-action="pick-vote" data-value="${esc(entry.id)}" data-slot="second"
                     ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isSecond}">
                     <span>2nd</span><small>+1</small>
-                  </button>
+                  </button>`}
                 </div>
               </article>`
           }).join('')}
         </div>
         ${!ballot ? `
           <div class="vote-submit">
-            <p class="hint center">${!first ? 'Pick your first favourite.' : !second ? 'Now pick a different second favourite.' : 'Ready. Both choices are locked once you submit.'}</p>
-            <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>Lock in my votes</button>
+            <p class="hint center">${firstOnly
+              ? (!first ? 'Pick your 1st favourite.' : 'Ready. Your vote is locked once you submit.')
+              : (!first ? 'Pick your first favourite.' : !second ? 'Now pick a different second favourite.' : 'Ready. Both choices are locked once you submit.')}</p>
+            <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>${firstOnly ? 'Lock in my vote' : 'Lock in my votes'}</button>
           </div>` : ''}
         <div class="phase-foot">
           <span class="stat">${snap.votesIn} of ${snap.connectedCount} voted</span>
@@ -1572,6 +1602,8 @@ function renderResults(snap) {
       </div>`
   }
   const winner = rr.entries.find(e => e.winner)
+  const autoWin = !!winner && rr.ballots === 0 && rr.entries.length === 1
+  const firstOnly = rr.entries.length <= 2
   return `
     <div class="screen game-screen">
       ${topbarHtml(snap)}
@@ -1579,8 +1611,10 @@ function renderResults(snap) {
         <div class="phase-head">
           <div>
             <div class="eyebrow">Round ${snap.round} results · ${esc(snap.category || '')}</div>
-            <h1>${winner ? 'Best backronym' : 'No votes cast'}</h1>
-            <p class="phase-sub">${snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
+            <h1>${autoWin ? 'Automatic round win' : winner ? 'Best backronym' : 'No votes cast'}</h1>
+            <p class="phase-sub">${autoWin
+              ? 'Only one backronym was submitted, so it wins the round.'
+              : snap.suddenDeath ? 'Sudden death is on. Highest round score takes the game.' : 'Points are in and the table has moved.'}</p>
           </div>
           <span class="letter-badge">${esc((snap.letters || []).join(' '))}</span>
         </div>
@@ -1600,8 +1634,7 @@ function renderResults(snap) {
               </div>
               <p class="entry-text">${renderEntryText(entry.text)}</p>
               <div class="score-chips">
-                <span>1st × ${entry.first}</span>
-                <span>2nd × ${entry.second}</span>
+                ${autoWin ? '' : `<span>1st × ${entry.first}</span>${firstOnly ? '' : `<span>2nd × ${entry.second}</span>`}`}
                 ${entry.speedBonus ? '<span class="chip-speed">Fastest +3</span>' : ''}
                 ${entry.winnerBonus ? `<span class="chip-winner">Winner +${entry.winnerBonus}</span>` : ''}
               </div>
@@ -1725,7 +1758,7 @@ function updateDynamic() {
   const remaining = remainingForView()
   const timer = document.querySelector('[data-timer]')
   if (!timer) return
-  const total = phaseTotal(snap.phase)
+  const total = phaseTotal(snap)
   const seconds = Math.max(0, Math.ceil(remaining / 1000))
   const num = timer.querySelector('[data-time-num]')
   if (num && num.textContent !== String(seconds)) num.textContent = String(seconds)
@@ -1754,6 +1787,7 @@ function pickVote(entryId, slot) {
       if (ui.voteSecond === entryId) ui.voteSecond = null
     }
   } else if (slot === 'second') {
+    if ((snap.entries || []).length <= 2) return
     if (ui.voteSecond === entryId) ui.voteSecond = null
     else {
       ui.voteSecond = entryId

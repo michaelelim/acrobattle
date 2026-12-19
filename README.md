@@ -9,14 +9,16 @@ Live site: https://michaelelim.github.io/acrophone/
 - **Host a room** — pick a name and create a room. The lobby shows a QR code and room code; tap the QR to show it full screen.
 - **Join** — scan the QR code or enter the room code and a display name. No account or app install needed. The room holds up to **10 players**, including the host.
 - **Pick a category** — the host picks the first category from three random choices. After each round, the previous winner picks from three new choices. A 20-second timer falls back to the host.
-- **Build a backronym** — random letters appear, cycling through 3, 4, 5, 4 letters. Each player has **60 seconds** to write one word per letter, in order. Entries are validated privately on the host.
-- **Vote** — voting starts automatically as soon as everyone submits or the 60-second timer ends. Entries are shown anonymously, and everyone gets **30 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
+- **Build a backronym** — random letters appear, cycling through 3, 4, 5, 4 letters. Each player gets **60 seconds** to write one word per letter, in order, plus **10 extra seconds for each letter over 3** (70 seconds for 4 letters, 80 seconds for 5). Entries are validated privately on the host.
+- **Vote** — voting starts automatically as soon as everyone submits or the submission timer ends. Entries are shown anonymously, and everyone gets **30 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
 - **Score** —
   - First-place vote: **2 points**
   - Second-place vote: **1 point**
   - Fastest valid entry: **+3**, only if it also receives at least one first-place vote
   - Round winner: **2 × letter count** bonus (6, 8, or 10 points)
-  - A round needs at least **3 valid entries** to hold a vote; otherwise no points are awarded.
+  - With **one** submission, that player wins the round automatically and gets the round bonus (no vote is held).
+  - With **two** submissions, players vote for a **1st favourite only** (no 2nd-place votes).
+  - With **no** submissions, no points are awarded.
 - **Win** — the first player to reach **30 points** wins. Ties at the top go to more first-place votes, then the earlier submission. A tie at 30 or more triggers sudden-death rounds between the tied leaders.
 - **Next game** — the host can start a rematch from the final standings, returning everyone to the lobby.
 

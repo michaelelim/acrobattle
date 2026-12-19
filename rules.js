@@ -2,6 +2,7 @@
 
 export const MAX_PLAYERS = 10
 export const SUBMIT_MS = 60000
+export const EXTRA_LETTER_MS = 10000
 export const VOTE_MS = 30000
 export const CATEGORY_PICK_MS = 20000
 export const TARGET_SCORE = 30
@@ -15,6 +16,11 @@ export const LETTER_CYCLE = [3, 4, 5, 4]
 export function letterCountForRound(round) {
   const n = Math.max(1, Number(round) || 1)
   return LETTER_CYCLE[(n - 1) % LETTER_CYCLE.length]
+}
+
+export function submitMsForLetters(letterCount) {
+  const n = Math.max(3, Number(letterCount) || 3)
+  return SUBMIT_MS + (n - 3) * EXTRA_LETTER_MS
 }
 
 export function shuffle(items, rng = Math.random) {
@@ -62,11 +68,14 @@ export function validateEntry(raw, letters) {
 export function isValidBallot(ballot, entryIds, ownEntryId = null) {
   if (!ballot || typeof ballot !== 'object') return false
   const { first, second } = ballot
-  if (typeof first !== 'string' || typeof second !== 'string') return false
-  if (!first || !second || first === second) return false
   const ids = entryIds instanceof Set ? entryIds : new Set(entryIds || [])
-  if (!ids.has(first) || !ids.has(second)) return false
-  if (ownEntryId && (first === ownEntryId || second === ownEntryId)) return false
+  if (typeof first !== 'string' || !first || !ids.has(first)) return false
+  if (ownEntryId && first === ownEntryId) return false
+  // With two entries there is only a 1st-place vote. Three or more entries need both choices.
+  if (ids.size <= 2) return second === null || second === undefined || second === ''
+  if (typeof second !== 'string' || !second || second === first) return false
+  if (!ids.has(second)) return false
+  if (ownEntryId && second === ownEntryId) return false
   return true
 }
 
@@ -88,7 +97,7 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
     const own = ownByPlayer.get(voterId) || null
     if (!isValidBallot(ballot, entryIds, own)) continue
     tally.get(ballot.first).first += 1
-    tally.get(ballot.second).second += 1
+    if (ballot.second) tally.get(ballot.second).second += 1
     ballots += 1
   }
 
@@ -112,7 +121,10 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
   })
 
   let winner = null
-  if (ballots > 0 && scored.length) {
+  if (scored.length === 1) {
+    // A lone submission wins the round automatically; no vote is held.
+    winner = scored[0]
+  } else if (ballots > 0 && scored.length) {
     winner = scored.slice().sort((a, b) =>
       b.votePoints - a.votePoints ||
       b.first - a.first ||
