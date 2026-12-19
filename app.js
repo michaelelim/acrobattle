@@ -7,6 +7,7 @@ import {
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
 } from './rules.js'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
+import { initAudio, unlockAudio, playCue, startMusic, stopMusic, duckMusic, tickCountdown } from './audio.js'
 
 const app = document.getElementById('app')
 const toastEl = document.getElementById('toast')
@@ -21,6 +22,7 @@ let hostTimer = null
 let toastTimer = null
 let lastRenderKey = ''
 let lastPhaseKey = ''
+let audioPhaseKey = ''
 
 const ui = {
   draft: '',
@@ -157,6 +159,8 @@ function resetRoundUi() {
 /* ------------------------------------------------------------------ */
 
 function renderHome() {
+  stopMusic()
+  audioPhaseKey = ''
   lastRenderKey = 'home'
   lastPhaseKey = ''
   if (hostTimer) { clearInterval(hostTimer); hostTimer = null }
@@ -603,6 +607,7 @@ function broadcast(force = false) {
 /* ------------------------------------------------------------------ */
 
 function createRoom() {
+  unlockAudio()
   const nameInput = document.getElementById('name')
   const name = (nameInput?.value || '').trim().slice(0, 24) || 'Host'
   saveName(name)
@@ -664,6 +669,7 @@ function drawCategoryOffers(state) {
 }
 
 function hostStartGame() {
+  unlockAudio()
   if (!session || session.role !== 'host') return
   const state = session.state
   if (state.phase !== 'lobby') return
@@ -850,9 +856,11 @@ function applyHostLock(playerId) {
 function submitMyEntry(raw) {
   const snap = currentSnap()
   if (!session || !snap || snap.phase !== 'submit') return
-  if (currentYou()?.submission?.locked) { toast('Your submission is locked in.'); return }
+  const own = currentYou()?.submission
+  if (own?.locked) { toast('Your submission is locked in.'); return }
   const valid = validateEntry(raw, snap.letters)
   if (!valid.ok) { toast(valid.error); return }
+  playCue(own ? 'edit' : 'submit')
   ui.draft = valid.text
   ui.editingSubmission = false
   if (session.role === 'host') applyHostSubmit(session.selfId, valid.text)
@@ -868,6 +876,7 @@ function lockMySubmission() {
   if (!session || !snap || snap.phase !== 'submit') return
   if (!currentYou()?.submission) { toast('Submit a backronym first.'); return }
   if (currentYou()?.submission?.locked) return
+  playCue('lock')
   if (session.role === 'host') applyHostLock(session.selfId)
   else session.net.sendIntent({ type: 'lock' }, snap.hostId)
 }
@@ -987,6 +996,7 @@ function submitMyBallot() {
       : 'Pick a first and second favourite. Neither can be your own entry.')
     return
   }
+  playCue('vote')
   if (session.role === 'host') applyHostVote(session.selfId, ballot)
   else session.net.sendIntent({ type: 'vote', ballot }, snap.hostId)
 }
@@ -1468,6 +1478,7 @@ function hostIntent(rawPeerId, msg) {
 /* ------------------------------------------------------------------ */
 
 function joinRoomAsPlayer(prefill = {}) {
+  unlockAudio()
   const nameEl = document.getElementById('name')
   const codeEl = document.getElementById('code')
   const name = (prefill.name || nameEl?.value || '').trim().slice(0, 24) || 'Guest'
@@ -1642,6 +1653,8 @@ function leaveRoom() {
   resetRoundUi()
   lastRenderKey = ''
   lastPhaseKey = ''
+  audioPhaseKey = ''
+  stopMusic()
   history.replaceState(null, '', location.pathname)
   renderHome()
 }
@@ -1866,6 +1879,7 @@ function toggleSubmitHelp() {
   if (ui.helpUsed || currentYou()?.helpUsed) return
   ui.helpUsed = true
   ui.helpOpen = true
+  playCue('ideas')
   const seen = new Set()
   ui.helpWords = []
   for (const raw of snap.letters || []) {
@@ -2331,8 +2345,8 @@ function renderGameOver(snap) {
 function render() {
   if (!session) { renderHome(); return }
   if (session.role === 'player') {
-    if (session.full) { renderFull(); return }
-    if (session.hostGone) { renderHostGone(); return }
+    if (session.full) { stopMusic(); audioPhaseKey = ''; renderFull(); return }
+    if (session.hostGone) { stopMusic(); audioPhaseKey = ''; renderHostGone(); return }
     const snap = session.snap
     if (!snap) { renderConnecting(); return }
   }
@@ -2340,6 +2354,26 @@ function render() {
   if (!snap) { renderConnecting(); return }
 
   const phaseKey = `${snap.round}:${snap.phase}:${snap.final?.leg || 0}`
+  if (snap.phase === 'lobby') stopMusic()
+  else startMusic()
+  if (phaseKey !== audioPhaseKey) {
+    const prevAudioKey = audioPhaseKey
+    audioPhaseKey = phaseKey
+    if (prevAudioKey) {
+      if (snap.phase === 'vote') {
+        playCue('reveal')
+      } else if (snap.phase === 'results') {
+        if (snap.final?.active) {
+          if (snap.final.lastLeg?.legWinnerId) playCue('round_win')
+        } else if (snap.roundResult && !snap.roundResult.skipped && snap.roundResult.winnerEntryId) {
+          playCue('round_win')
+        }
+      } else if (snap.phase === 'gameover') {
+        playCue('game_win')
+        duckMusic(4200)
+      }
+    }
+  }
   if (phaseKey !== lastPhaseKey) {
     lastPhaseKey = phaseKey
     ui.voteFirst = null
@@ -2409,6 +2443,7 @@ function updateDynamic() {
   const remaining = remainingForView()
   const timer = document.querySelector('[data-timer]')
   if (!timer) return
+  tickCountdown(`${snap.round}:${snap.phase}:${snap.final?.leg || 0}`, remaining)
   const total = phaseTotal(snap)
   const seconds = Math.max(0, Math.ceil(remaining / 1000))
   const num = timer.querySelector('[data-time-num]')
@@ -2527,6 +2562,7 @@ window.addEventListener('focus', resumePlayer)
 /* boot                                                                */
 /* ------------------------------------------------------------------ */
 
+initAudio()
 renderHome()
 
 setInterval(() => {

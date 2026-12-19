@@ -1,0 +1,13 @@
+{
+  "submit": "submit.mp3",
+  "edit": "edit.mp3",
+  "lock": "lock.mp3",
+  "ideas": "ideas.mp3",
+  "tick": "tick.mp3",
+  "urgent": "urgent.mp3",
+  "vote": "vote.mp3",
+  "reveal": "reveal.mp3",
+  "round_win": "round_win.mp3",
+  "game_win": "game_win.mp3",
+  "music": "music_loop.mp3"
+}

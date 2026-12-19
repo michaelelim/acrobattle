@@ -55,3 +55,8 @@ Then open <http://127.0.0.1:4173>. For phones on the same network, serve on `0.0
 - `words.js` — bundled funny word ideas for each letter
 - `net.js` — room codes, MQTT transport, and join-link parsing
 - `vendor/` — `mqtt.min.js`, `qrcode.mjs`, `jsqr.js`
+
+## Audio
+
+Sound effects and the background loop come from the original CC0 Acrophone Party Audio Pack in `audio/` (see `audio/LICENSE`). Music and sound controls sit at the bottom-right of every screen. Audio unlocks on the first tap, countdown ticks play through the last 10 seconds (with urgent ticks in the last 3), and the music ducks under the win fanfare.
+
