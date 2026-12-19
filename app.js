@@ -16,6 +16,7 @@ const SNAP_MS = 200
 const HEARTBEAT_MS = 900
 const DISCONNECT_MS = 15000
 const STALE_MS = 60000
+const RANDOM_OFFER_CHANCE = 0.25
 
 let session = null
 let hostTimer = null
@@ -725,13 +726,30 @@ function createRoom() {
   broadcast(true)
 }
 
-function drawCategoryOffers(state) {
-  let available = CATEGORIES.filter(c => !state.usedCategories.includes(c))
+function unusedCategories(state) {
+  return CATEGORIES.filter(c => !state.usedCategories.includes(c))
+}
+
+function randomUnusedCategory(state) {
+  let available = unusedCategories(state)
   if (!available.length) {
     state.usedCategories = []
     available = CATEGORIES.slice()
   }
-  return shuffle(available).slice(0, Math.min(CATEGORY_OFFERS, available.length))
+  return shuffle(available)[0]
+}
+
+function drawCategoryOffers(state) {
+  let available = unusedCategories(state)
+  if (!available.length) {
+    state.usedCategories = []
+    available = CATEGORIES.slice()
+  }
+  const offers = shuffle(available).slice(0, Math.min(CATEGORY_OFFERS, available.length))
+  if (offers.length >= 2 && Math.random() < RANDOM_OFFER_CHANCE) {
+    offers[Math.floor(Math.random() * offers.length)] = 'Random'
+  }
+  return shuffle(offers)
 }
 
 function hostStartGame() {
@@ -784,7 +802,7 @@ function beginCategoryPick() {
 function pickCategoryAs(category) {
   const state = session.state
   state.category = category
-  if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
+  if (category !== 'Random' && !state.usedCategories.includes(category)) state.usedCategories.push(category)
   state.lastCategory = category
   state.letters = randomLetters(letterCountForRound(state.round))
   state.phase = 'submit'
@@ -1214,7 +1232,8 @@ function startFinalChallenges() {
   const f = state.final
   const challenges = []
   for (let index = 1; index <= 2; index++) {
-    const category = drawCategoryOffers(state)[0]
+    let category = drawCategoryOffers(state)[0]
+    if (category === 'Random') category = randomUnusedCategory(state)
     if (!state.usedCategories.includes(category)) state.usedCategories.push(category)
     state.lastCategory = category
     const letters = randomLetters(letterCountForRound((state.round || 0) + index))
@@ -2222,7 +2241,9 @@ function renderSubmit(snap, you) {
               ? (finalChallenge === 1
                 ? 'Head-to-head final. Build your first backronym; locking in moves straight to backronym 2.'
                 : 'Backronym 1 is locked. Now build backronym 2 before the 90-second final timer runs out.')
-              : 'Build a backronym with these letters.'}</p>
+              : snap.category === 'Random'
+                ? 'Random category — write whatever you like, using these letters.'
+                : 'Build a backronym with these letters.'}</p>
           </div>
           ${timerBlock()}
         </div>
