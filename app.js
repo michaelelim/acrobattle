@@ -2368,7 +2368,7 @@ function renderVote(snap, you) {
       <main class="phase">
         <div class="phase-head">
           <div>
-            <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
+            <div class="eyebrow">Round ${snap.round} · ${esc(snap.category || '')} · Anonymous vote</div>
             <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
             <p class="phase-sub">${ballot
               ? 'Waiting for the other players to finish.'
