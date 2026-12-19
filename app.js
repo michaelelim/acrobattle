@@ -148,7 +148,7 @@ function renderHome() {
     <div class="screen home">
       <div class="home-grid">
         <section class="home-hero">
-          <div class="logo-tiles" aria-hidden="true"><span>B</span><span>R</span><span>A</span></div>
+          <div class="logo-tiles" aria-hidden="true"><span>B</span><span>R</span><span>U</span></div>
           <div class="eyebrow">Phone party game · 3 to 10 players</div>
           <h1>Acrophone</h1>
           <p class="lede">Three letters. One phrase. Sixty seconds. A backronym battle for quick wits.</p>

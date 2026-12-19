@@ -156,9 +156,10 @@ h1, h2, h3, p { margin-top: 0; }
 .home-hero .eyebrow { color: var(--lime); opacity: .95; }
 .home-hero h1 {
   font-size: clamp(4rem, 9vw, 7.4rem);
-  line-height: .88;
+  line-height: .96;
   letter-spacing: -.055em;
-  margin: 12px 0 22px;
+  padding: .04em .1em .14em 0;
+  margin: 4px 0 12px;
   background: linear-gradient(120deg, var(--paper) 35%, #ffe1b8 76%, var(--lime));
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
