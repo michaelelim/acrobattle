@@ -21,7 +21,24 @@ const MIN_REACTION_GAP = 550
 const REACTIONS = [
   { emoji: '❤️', label: 'love' },
   { emoji: '👏', label: 'clap' },
-  { emoji: '😂', label: 'funny face' }
+  { emoji: '😂', label: 'funny face' },
+  { emoji: '🤣', label: 'rolling laugh' },
+  { emoji: '🤪', label: 'zany face' },
+  { emoji: '😜', label: 'silly face' },
+  { emoji: '😎', label: 'cool' },
+  { emoji: '🥳', label: 'party face' },
+  { emoji: '🤩', label: 'star-struck' },
+  { emoji: '😱', label: 'shocked' },
+  { emoji: '🤯', label: 'mind blown' },
+  { emoji: '💩', label: 'poop' },
+  { emoji: '🤡', label: 'clown' },
+  { emoji: '👻', label: 'ghost' },
+  { emoji: '🤖', label: 'robot' },
+  { emoji: '🐸', label: 'frog' },
+  { emoji: '🙈', label: 'see-no-evil' },
+  { emoji: '🙊', label: 'speak-no-evil' },
+  { emoji: '🔥', label: 'fire' },
+  { emoji: '🎉', label: 'party' }
 ]
 
 let session = null
@@ -1647,9 +1664,22 @@ function hostIntent(rawPeerId, msg) {
     lastRenderKey = ''
     broadcast(true)
   } else if (msg.type === 'react') {
-    if (state.phase !== 'submit' || !state.final?.active || state.final.intro) return
+    if (state.phase !== 'submit' && state.phase !== 'vote') return
     const player = state.players[peerId]
-    if (!player || state.final.finalistIds.includes(peerId)) return
+    if (!player) return
+    if (state.phase === 'vote') {
+      if (state.final?.active) {
+        const isFinalist = state.final.finalistIds.includes(peerId)
+        if (!isFinalist && !state.votes[peerId]) return
+      } else if (!state.votes[peerId]) {
+        return
+      }
+    } else if (state.final?.active) {
+      if (state.final.intro) return
+      if (state.final.finalistIds.includes(peerId) && currentFinalChallengeFor(state, peerId) != null) return
+    } else if (!state.submissions.some(s => s.playerId === peerId && s.locked)) {
+      return
+    }
     if (!REACTIONS.some(r => r.emoji === msg.emoji)) return
     player.lastSeen = Date.now()
     const now = Date.now()
@@ -2153,11 +2183,36 @@ function showReaction(emoji, name = '') {
   setTimeout(() => bubble.remove(), 2100)
 }
 
+function canReactNow(snap, you) {
+  if (!snap || !you) return false
+  if (snap.phase === 'vote') {
+    if (snap.final?.active) return !!you.ballot || !!you.isFinalist
+    return !!you.ballot
+  }
+  if (snap.phase !== 'submit') return false
+  if (snap.final?.active) {
+    if (snap.final.intro) return false
+    if (!you.isFinalist) return true
+    return !you.finalChallenge
+  }
+  return !!you.submission?.locked
+}
+
+function reactionBarHtml(title = 'Send a reaction') {
+  return `
+    <div class="reaction-bar">
+      <div class="eyebrow">${esc(title)}</div>
+      <div class="reaction-buttons">
+        ${REACTIONS.map(r => `<button class="reaction-btn" type="button" data-action="react" data-value="${r.emoji}" aria-label="React with ${r.label}" title="${r.label}">${r.emoji}</button>`).join('')}
+      </div>
+      <p class="hint center">Reactions pop up live for everyone.</p>
+    </div>`
+}
+
 function sendReaction(emoji) {
   const snap = currentSnap()
-  if (!session || !snap || snap.phase !== 'submit' || !snap.final?.active || snap.final.intro) return
   const you = currentYou()
-  if (!you || you.isFinalist) return
+  if (!session || !snap || !canReactNow(snap, you)) return
   if (!REACTIONS.some(r => r.emoji === emoji)) return
   const now = Date.now()
   if (session.lastReactionAt && now - session.lastReactionAt < MIN_REACTION_GAP) return
@@ -2199,13 +2254,7 @@ function renderFinalSubmitWaiting(snap) {
           <h2>${esc(names)} are writing</h2>
           <p>You're not a finalist in this final. The remaining players will vote on both challenges once submissions close.</p>
         </div>
-        <div class="reaction-bar">
-          <div class="eyebrow">Cheer them on</div>
-          <div class="reaction-buttons">
-            ${REACTIONS.map(r => `<button class="reaction-btn" type="button" data-action="react" data-value="${r.emoji}" aria-label="React with ${r.label}" title="${r.label}">${r.emoji}</button>`).join('')}
-          </div>
-          <p class="hint center">Reactions pop up live while they write.</p>
-        </div>
+        ${reactionBarHtml('Cheer them on')}
         <div class="phase-foot">
           <span class="stat">${f.entriesLocked} of ${f.entriesTotal} backronyms locked in</span>
         </div>
@@ -2242,6 +2291,7 @@ function renderFinalLockedWaiting(snap, you) {
               </section>`
           }).join('')}
         </div>
+        ${reactionBarHtml('Send a reaction while you wait')}
         <div class="phase-foot">
           <span class="stat">${f.entriesLocked} of ${f.entriesTotal} backronyms locked in</span>
         </div>
@@ -2363,6 +2413,7 @@ function renderSubmit(snap, you) {
             </div>` : `
             <button class="btn primary big" type="submit">Submit backronym</button>`}
           </form>` : ''}
+        ${!isFinal && own?.locked ? reactionBarHtml('Send a reaction while you wait') : ''}
         <div class="phase-foot">
           <span class="stat">${isFinal
             ? `${snap.final.entriesLocked} of ${snap.final.entriesTotal} backronyms locked in`
@@ -2392,6 +2443,7 @@ function renderFinalVoteWaiting(snap, you) {
         </div>
         <div class="locked-strip"><span class="check-badge small">✓</span> ${snap.votesIn} of ${snap.voterCount} votes in</div>
         ${displayFinalVoteChallenges(challenges)}
+        ${reactionBarHtml('Send a reaction while you wait')}
         <div class="phase-foot">
           <span class="stat">${snap.votesIn} of ${snap.voterCount} voted</span>
         </div>
@@ -2499,6 +2551,7 @@ function renderFinalVote(snap, you) {
                 : `Still choose a winner for Challenge ${missing[0].index}.`}</p>
             <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>Lock in my votes</button>
           </div>` : ''}
+        ${ballot ? reactionBarHtml('Send a reaction while you wait') : ''}
         <div class="phase-foot">
           <span class="stat">${snap.votesIn} of ${snap.voterCount} voted</span>
         </div>
@@ -2569,6 +2622,7 @@ function renderVote(snap, you) {
               : (!first ? 'Pick your first favourite.' : !second ? 'Now pick a different second favourite.' : 'Ready. Both choices are locked once you submit.')}</p>
             <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>${firstOnly ? 'Lock in my vote' : 'Lock in my votes'}</button>
           </div>` : ''}
+        ${ballot ? reactionBarHtml('Send a reaction while you wait') : ''}
         <div class="phase-foot">
           <span class="stat">${snap.votesIn} of ${snap.voterCount} voted</span>
           ${session.role === 'host' && !isFinal ? `

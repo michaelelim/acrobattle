@@ -1062,7 +1062,7 @@ h1, h2, h3, p { margin-top: 0; }
 .final-vote-head .eyebrow { font-size: .8rem; }
 
 .reaction-bar {
-  max-width: 640px;
+  max-width: 680px;
   margin: 16px auto 0;
   padding: 16px 18px;
   text-align: center;
@@ -1072,18 +1072,21 @@ h1, h2, h3, p { margin-top: 0; }
 }
 .reaction-bar .eyebrow { color: var(--lime); opacity: .9; margin-bottom: 10px; }
 .reaction-buttons {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 620px;
+  margin: 0 auto;
 }
 .reaction-btn {
   appearance: none;
-  width: 66px;
-  height: 66px;
-  border-radius: 20px;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 15px;
   border: 1px solid rgba(255, 255, 255, .18);
   background: rgba(255, 255, 255, .09);
-  font-size: 2rem;
+  font-size: clamp(1.3rem, 2.5vw, 1.75rem);
   line-height: 1;
   cursor: pointer;
   display: grid;
@@ -1138,5 +1141,7 @@ h1, h2, h3, p { margin-top: 0; }
 }
 @media (max-width: 640px) {
   .phase-head h1.category-title { font-size: clamp(2.2rem, 11vw, 3.15rem); }
-  .reaction-btn { width: 58px; height: 58px; border-radius: 17px; font-size: 1.75rem; }
+  .reaction-bar { padding: 13px 12px; border-radius: 20px; }
+  .reaction-buttons { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  .reaction-btn { border-radius: 13px; font-size: 1.55rem; }
 }
