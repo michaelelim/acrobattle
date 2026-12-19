@@ -190,7 +190,7 @@ function renderHome() {
         <section class="home-hero">
           <div class="logo-tiles" aria-hidden="true"><span>B</span><span>R</span><span>U</span></div>
           <div class="eyebrow">Phone party game · 3 to 10 players</div>
-          <h1>Acrophone</h1>
+          <h1>Acrobattle</h1>
           <p class="lede">Three letters. One phrase. Sixty seconds. A backronym battle for quick wits.</p>
           <div class="steps">
             <div><b>1</b><span>Pick a category</span></div>
@@ -1838,7 +1838,7 @@ function timerBlock() {
 function topbarHtml(snap) {
   return `
     <header class="topbar">
-      <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrophone</span></div>
+      <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrobattle</span></div>
       <div class="topbar-chips">
         <span class="chip">${snap.final?.active ? 'Final' : `Round ${snap.round}`}</span>
         <span class="chip soft">${snap.letterCount} letters</span>
@@ -1941,7 +1941,7 @@ function renderLobby(snap) {
   return `
     <div class="screen lobby">
       <header class="topbar lobby-topbar">
-        <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrophone</span></div>
+        <div class="brand-small"><span class="brand-mark">A</span><span class="brand-word">Acrobattle</span></div>
         <button class="btn ghost tiny" data-action="leave">Leave</button>
       </header>
       <div class="lobby-grid">

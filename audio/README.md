@@ -1,6 +1,6 @@
-# Acrophone Party Audio Pack
+# Acrobattle Party Audio Pack
 
-Original, family-friendly sound effects and three optional music loops for **Acrophone**, the phone party game of building and voting on backronyms: the laid-back main loop, a high-energy final-round remix and a suspenseful voting-round remix. The mood is playful, upbeat, warm and crisp, with plenty of energy in the 1–5 kHz range where phone speakers do their best work.
+Original, family-friendly sound effects and three optional music loops for **Acrobattle**, the phone party game of building and voting on backronyms: the laid-back main loop, a high-energy final-round remix and a suspenseful voting-round remix. The mood is playful, upbeat, warm and crisp, with plenty of energy in the 1–5 kHz range where phone speakers do their best work.
 
 Everything is delivered as ready-to-use MP3 files. There are no runtime dependencies, network requests, or third-party assets.
 
@@ -95,6 +95,6 @@ The cues are mastered as a set, not peak-matched one by one. The differences in 
 
 **License: CC0 1.0 Universal (public domain dedication).** See `LICENSE`.
 
-You may use, edit, remix, redistribute and sell the audio, including in commercial products, without credit. **No attribution is required.** If you would like to give credit anyway, “Audio: Acrophone Party Audio Pack (CC0)” is plenty.
+You may use, edit, remix, redistribute and sell the audio, including in commercial products, without credit. **No attribution is required.** If you would like to give credit anyway, “Audio: Acrobattle Party Audio Pack (CC0)” is plenty.
 
 All sounds are original procedural synthesis. The pack contains no third-party samples, recordings, music, trademarks or other licensed material.
