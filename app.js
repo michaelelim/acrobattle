@@ -3,9 +3,9 @@ import { CATEGORIES } from './categories.js?v=2'
 import { WORD_IDEAS } from './words.js'
 import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
-  MIN_ENTRIES, CATEGORY_OFFERS, WINNER_VOTE_BONUS, letterCountForRound, randomLetters,
+  MIN_ENTRIES, CATEGORY_OFFERS, WINNER_FIRST_BONUS, WINNER_SECOND_BONUS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
-} from './rules.js?v=6'
+} from './rules.js?v=7'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
 import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js?v=5'
 
@@ -480,7 +480,7 @@ function publicRoundResult(rr, state = null) {
   if (!rr) return null
   const cancelledCount = rr.cancelledCount || 0
   if (rr.skipped) {
-    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount, winnerVoterCount: 0 }
+    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount, winnerVoterCount: 0, winnerFirstVoterCount: 0, winnerSecondVoterCount: 0 }
   }
   const winnerName = rr.winnerPlayerId
     ? (state?.players?.[rr.winnerPlayerId]?.name || state?.knownNames?.[rr.winnerPlayerId] || 'Player')
@@ -491,6 +491,8 @@ function publicRoundResult(rr, state = null) {
     ballots: rr.ballots,
     cancelledCount,
     winnerVoterCount: rr.winnerVoterCount || 0,
+    winnerFirstVoterCount: rr.winnerFirstVoterCount || 0,
+    winnerSecondVoterCount: rr.winnerSecondVoterCount || 0,
     winnerEntryId: rr.winnerEntryId,
     winnerName,
     entries: (rr.entries || []).map(e => ({
@@ -876,10 +878,11 @@ function applyHelpUse(playerId) {
   if (state.phase !== 'submit' || state.final?.active) return
   const player = state.players[playerId]
   if (!player) return
-  state.helpUsed = state.helpUsed || {}
-  if (state.helpUsed[playerId]) return
-  state.helpUsed[playerId] = true
-  if (!canGetFreeHint(state, playerId)) {
+  const free = canGetFreeHint(state, playerId)
+  if (!free) {
+    state.helpUsed = state.helpUsed || {}
+    if (state.helpUsed[playerId]) return
+    state.helpUsed[playerId] = true
     state.scores[playerId] = (state.scores[playerId] || 0) - 1
   }
   state.version += 1
@@ -2076,8 +2079,8 @@ function renderLobby(snap) {
         <span><b>60s+</b> to write a backronym (+10s per extra letter)</span>
         <span><b>2 pts</b> for a 1st-place vote</span>
         <span><b>1 pt</b> for a 2nd-place vote</span>
-        <span><b>+2 pts</b> for voters who pick the round winner</span>
-        <span><b>Free hints</b> for the lowest score</span>
+        <span><b>+3 / +2 pts</b> when your 1st / 2nd choice wins the round</span>
+        <span><b>Unlimited free hints</b> for the lowest score</span>
         <span><b>30 pts</b> reaches the final showdown</span>
       </div>
     </div>`
@@ -2130,9 +2133,10 @@ function toggleSubmitHelp() {
     render()
     return
   }
-  if (ui.helpUsed || currentYou()?.helpUsed) return
-  ui.helpUsed = true
-  ui.helpFree = !!currentYou()?.freeHints
+  const freeHint = !!currentYou()?.freeHints
+  if (!freeHint && (ui.helpUsed || currentYou()?.helpUsed)) return
+  ui.helpUsed = !freeHint
+  ui.helpFree = freeHint
   ui.helpOpen = true
   playCue('ideas')
   const seen = new Set()
@@ -2174,7 +2178,7 @@ function renderSubmitHelp() {
             </div>
           </div>`).join('')}
       </div>
-      <p class="hint">${ui.helpFree ? 'Free for the lowest score this round.' : 'This cost you 1 point.'} You can open it once per round; use the ideas or invent your own.</p>
+      <p class="hint">${ui.helpFree ? 'Free for the lowest score this round. Open it as often as you like.' : 'This cost you 1 point. You can open it once per round.'} Use the ideas or invent your own.</p>
     </section>`
 }
 
@@ -2729,7 +2733,10 @@ function renderResults(snap) {
             <div class="winner-name-banner">${esc(rr.winnerName || 'Player')}</div>
             <p class="entry-text xlarge">${renderEntryText(winner.text)}</p>
             <div class="winner-bonus">+${rr.winnerBonus} round bonus</div>
-            ${rr.winnerVoterCount ? `<div class="winner-vote-bonus">+${WINNER_VOTE_BONUS} pts to the ${rr.winnerVoterCount} voter${rr.winnerVoterCount === 1 ? '' : 's'} who picked the winner</div>` : ''}
+            ${(rr.winnerFirstVoterCount || rr.winnerSecondVoterCount) ? `<div class="winner-vote-bonus">${[
+              rr.winnerFirstVoterCount ? `+${WINNER_FIRST_BONUS} pts to ${rr.winnerFirstVoterCount} first-choice voter${rr.winnerFirstVoterCount === 1 ? '' : 's'}` : '',
+              rr.winnerSecondVoterCount ? `+${WINNER_SECOND_BONUS} pts to ${rr.winnerSecondVoterCount} second-choice voter${rr.winnerSecondVoterCount === 1 ? '' : 's'}` : ''
+            ].filter(Boolean).join(' · ')} who picked the winner</div>` : ''}
           </section>` : ''}
         <div class="entry-list result-list">
           ${rr.entries.map((entry, index) => `

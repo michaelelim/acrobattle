@@ -10,14 +10,14 @@ Live site: https://michaelelim.github.io/acrobattle/
 - **Join** — scan the QR code or enter the room code and a display name. No account or app install needed. The room holds up to **10 players**, including the host.
 - **Pick a category** — the host picks the first category from three random choices. After each round, the previous winner picks from three new choices. About one in four offers includes **Anything**, an open category where players can write about anything they like. A 20-second timer falls back to the host.
 - **Build a backronym** — random letters appear (A–Z except **X**; **Q** and **Z** are included but rare), cycling through 3, 4, 5, 4 letters. Each player gets **60 seconds** to write one word per letter, in order, plus **10 extra seconds for each letter over 3** (70 seconds for 4 letters, 80 seconds for 5). After submitting, the screen shows how long it took; players can edit their entry (which updates the submission time) and then press **Lock it in**. The round ends early once every connected player has locked in. Entries are validated privately on the host.
-- **Need ideas?** — the submission screen has a help button that shows three random bundled words per letter. Each player can open it **once per round**, and using it costs **1 point** unless they have the lowest score, in which case it is **free**. Finalists do not get hints in the final showdown.
+- **Need ideas?** — the submission screen has a help button that shows three random bundled words per letter. Each player can open it **once per round**, and using it costs **1 point** unless they have the lowest score, in which case it is **free and unlimited**. Finalists do not get hints in the final showdown.
 - **Vote** — voting starts automatically as soon as everyone submits or the submission timer ends. Entries are shown anonymously, and everyone gets **60 seconds** to choose a first favourite (+2 points) and a second favourite (+1 point). You cannot vote for your own entry. Players who join mid-round can vote.
 - **Score** —
   - First-place vote: **2 points**
   - Second-place vote: **1 point**
   - Fastest valid entry: **+3**, only if it also receives at least one first-place vote
   - Round winner: **2 × letter count** bonus (6, 8, or 10 points)
-  - Voters who pick the round winner: **+2 points** each
+  - Voters who pick the round winner: **+3 points** if it was their 1st choice, **+2 points** if it was their 2nd choice
   - With **one** submission, that player wins the round automatically and gets the round bonus (no vote is held).
   - With **two** submissions, players vote for a **1st favourite only** (no 2nd-place votes).
   - With **no** submissions, no points are awarded.

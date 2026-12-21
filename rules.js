@@ -10,7 +10,8 @@ export const TARGET_SCORE = 30
 export const MIN_ENTRIES = 3
 export const MAX_ENTRY_LENGTH = 80
 export const CATEGORY_OFFERS = 3
-export const WINNER_VOTE_BONUS = 2
+export const WINNER_FIRST_BONUS = 3
+export const WINNER_SECOND_BONUS = 2
 
 // 3, 4, 5, 4, 3, 4, 5, 4...
 export const LETTER_CYCLE = [3, 4, 5, 4]
@@ -156,14 +157,20 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
     playerPoints[entry.playerId] = (playerPoints[entry.playerId] || 0) + entry.total
   }
 
-  // Voters who backed the round winner earn a small bonus too.
+  // Voters who backed the round winner earn a bonus: 3 for a first choice, 2 for a second.
   const voterPoints = {}
+  let winnerFirstVoterCount = 0
+  let winnerSecondVoterCount = 0
   if (winner) {
     for (const { voterId, ballot } of validBallots) {
-      if (ballot.first === winner.id || ballot.second === winner.id) {
-        voterPoints[voterId] = WINNER_VOTE_BONUS
-        playerPoints[voterId] = (playerPoints[voterId] || 0) + WINNER_VOTE_BONUS
-      }
+      const firstPick = ballot.first === winner.id
+      const secondPick = ballot.second === winner.id
+      if (!firstPick && !secondPick) continue
+      const bonus = firstPick ? WINNER_FIRST_BONUS : WINNER_SECOND_BONUS
+      voterPoints[voterId] = bonus
+      playerPoints[voterId] = (playerPoints[voterId] || 0) + bonus
+      if (firstPick) winnerFirstVoterCount += 1
+      else winnerSecondVoterCount += 1
     }
   }
 
@@ -174,7 +181,9 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
     winnerPlayerId: winner ? winner.playerId : null,
     winnerBonus,
     voterPoints,
-    winnerVoterCount: Object.keys(voterPoints).length,
+    winnerVoterCount: winnerFirstVoterCount + winnerSecondVoterCount,
+    winnerFirstVoterCount,
+    winnerSecondVoterCount,
     playerPoints
   }
 }
