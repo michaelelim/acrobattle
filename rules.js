@@ -10,10 +10,18 @@ export const TARGET_SCORE = 30
 export const MIN_ENTRIES = 3
 export const MAX_ENTRY_LENGTH = 80
 export const CATEGORY_OFFERS = 3
+export const WINNER_VOTE_BONUS = 2
 
 // 3, 4, 5, 4, 3, 4, 5, 4...
 export const LETTER_CYCLE = [3, 4, 5, 4]
 export const LETTER_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWYZ'
+// Q and Z stay in the pool but appear much less often than the other letters.
+const RARE_LETTERS = new Set(['Q', 'Z'])
+const RARE_LETTER_WEIGHT = 1
+const NORMAL_LETTER_WEIGHT = 8
+const WEIGHTED_LETTER_POOL = LETTER_POOL.split('').flatMap(letter =>
+  Array(RARE_LETTERS.has(letter) ? RARE_LETTER_WEIGHT : NORMAL_LETTER_WEIGHT).fill(letter)
+)
 
 export function letterCountForRound(round) {
   const n = Math.max(1, Number(round) || 1)
@@ -37,7 +45,7 @@ export function shuffle(items, rng = Math.random) {
 export function randomLetters(count, rng = Math.random) {
   const out = []
   for (let i = 0; i < count; i++) {
-    out.push(LETTER_POOL[Math.floor(rng() * LETTER_POOL.length)])
+    out.push(WEIGHTED_LETTER_POOL[Math.floor(rng() * WEIGHTED_LETTER_POOL.length)])
   }
   return out
 }
@@ -95,11 +103,13 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
   const entryIds = new Set(byId.keys())
 
   let ballots = 0
+  const validBallots = []
   for (const [voterId, ballot] of Object.entries(votes || {})) {
     const own = ownByPlayer.get(voterId) || null
     if (!isValidBallot(ballot, entryIds, own)) continue
     tally.get(ballot.first).first += 1
     if (ballot.second) tally.get(ballot.second).second += 1
+    validBallots.push({ voterId, ballot })
     ballots += 1
   }
 
@@ -146,12 +156,25 @@ export function scoreRound({ entries, votes, fastestEntryId = null, letterCount 
     playerPoints[entry.playerId] = (playerPoints[entry.playerId] || 0) + entry.total
   }
 
+  // Voters who backed the round winner earn a small bonus too.
+  const voterPoints = {}
+  if (winner) {
+    for (const { voterId, ballot } of validBallots) {
+      if (ballot.first === winner.id || ballot.second === winner.id) {
+        voterPoints[voterId] = WINNER_VOTE_BONUS
+        playerPoints[voterId] = (playerPoints[voterId] || 0) + WINNER_VOTE_BONUS
+      }
+    }
+  }
+
   return {
     entries: scored,
     ballots,
     winnerEntryId: winner ? winner.id : null,
     winnerPlayerId: winner ? winner.playerId : null,
     winnerBonus,
+    voterPoints,
+    winnerVoterCount: Object.keys(voterPoints).length,
     playerPoints
   }
 }

@@ -3,9 +3,9 @@ import { CATEGORIES } from './categories.js?v=2'
 import { WORD_IDEAS } from './words.js'
 import {
   MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
-  MIN_ENTRIES, CATEGORY_OFFERS, letterCountForRound, randomLetters,
+  MIN_ENTRIES, CATEGORY_OFFERS, WINNER_VOTE_BONUS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
-} from './rules.js?v=5'
+} from './rules.js?v=6'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
 import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js?v=5'
 
@@ -57,6 +57,7 @@ const ui = {
   helpOpen: false,
   helpWords: [],
   helpUsed: false,
+  helpFree: false,
   editingSubmission: false,
   finalPicks: {}
 }
@@ -187,6 +188,7 @@ function resetRoundUi() {
   ui.helpOpen = false
   ui.helpWords = []
   ui.helpUsed = false
+  ui.helpFree = false
   ui.editingSubmission = false
   ui.finalPicks = {}
 }
@@ -478,7 +480,7 @@ function publicRoundResult(rr, state = null) {
   if (!rr) return null
   const cancelledCount = rr.cancelledCount || 0
   if (rr.skipped) {
-    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount }
+    return { skipped: true, reason: rr.reason, entries: [], winnerBonus: 0, ballots: 0, cancelledCount, winnerVoterCount: 0 }
   }
   const winnerName = rr.winnerPlayerId
     ? (state?.players?.[rr.winnerPlayerId]?.name || state?.knownNames?.[rr.winnerPlayerId] || 'Player')
@@ -488,6 +490,7 @@ function publicRoundResult(rr, state = null) {
     winnerBonus: rr.winnerBonus,
     ballots: rr.ballots,
     cancelledCount,
+    winnerVoterCount: rr.winnerVoterCount || 0,
     winnerEntryId: rr.winnerEntryId,
     winnerName,
     entries: (rr.entries || []).map(e => ({
@@ -506,6 +509,18 @@ function publicRoundResult(rr, state = null) {
 
 function finalistName(final, id) {
   return final?.finalists?.find(p => p.id === id)?.name || 'Player'
+}
+
+function lowestScoreIds(state) {
+  const connected = Object.keys(state.players).filter(id => state.players[id]?.connected)
+  const ids = connected.length ? connected : Object.keys(state.players)
+  if (!ids.length) return []
+  const lowest = Math.min(...ids.map(id => state.scores[id] || 0))
+  return ids.filter(id => (state.scores[id] || 0) === lowest)
+}
+
+function canGetFreeHint(state, playerId) {
+  return lowestScoreIds(state).includes(playerId)
 }
 
 function publicFinalLeg(leg) {
@@ -592,6 +607,7 @@ function snapshotFor(viewerId) {
         ? state.categoryOffers.slice()
         : null,
       helpUsed: !!state.helpUsed?.[viewerId],
+      freeHints: !finalActive && !!viewerId && canGetFreeHint(state, viewerId),
       isFinalist,
       canFinalVote: finalActive && !isFinalist && !!state.players[viewerId]?.connected
     }
@@ -857,13 +873,15 @@ function pickCategoryAction(category) {
 function applyHelpUse(playerId) {
   if (!session || session.role !== 'host') return
   const state = session.state
-  if (state.phase !== 'submit') return
+  if (state.phase !== 'submit' || state.final?.active) return
   const player = state.players[playerId]
   if (!player) return
   state.helpUsed = state.helpUsed || {}
   if (state.helpUsed[playerId]) return
   state.helpUsed[playerId] = true
-  state.scores[playerId] = (state.scores[playerId] || 0) - 1
+  if (!canGetFreeHint(state, playerId)) {
+    state.scores[playerId] = (state.scores[playerId] || 0) - 1
+  }
   state.version += 1
   lastRenderKey = ''
   broadcast(true)
@@ -1816,6 +1834,7 @@ function applySnapshot(snap) {
       ui.helpOpen = false
       ui.helpWords = []
       ui.helpUsed = false
+      ui.helpFree = false
     }
   }
   if (prev && (prev.round !== snap.round || prevFinal !== nextFinal)) {
@@ -2057,6 +2076,8 @@ function renderLobby(snap) {
         <span><b>60s+</b> to write a backronym (+10s per extra letter)</span>
         <span><b>2 pts</b> for a 1st-place vote</span>
         <span><b>1 pt</b> for a 2nd-place vote</span>
+        <span><b>+2 pts</b> for voters who pick the round winner</span>
+        <span><b>Free hints</b> for the lowest score</span>
         <span><b>30 pts</b> reaches the final showdown</span>
       </div>
     </div>`
@@ -2100,6 +2121,7 @@ function renderCategoryPick(snap, you) {
 function toggleSubmitHelp() {
   const snap = currentSnap()
   if (!session || !snap || snap.phase !== 'submit') return
+  if (snap.final?.active) return
   if (currentYou()?.submission) return
   if (ui.helpOpen) {
     ui.helpOpen = false
@@ -2110,6 +2132,7 @@ function toggleSubmitHelp() {
   }
   if (ui.helpUsed || currentYou()?.helpUsed) return
   ui.helpUsed = true
+  ui.helpFree = !!currentYou()?.freeHints
   ui.helpOpen = true
   playCue('ideas')
   const seen = new Set()
@@ -2121,7 +2144,7 @@ function toggleSubmitHelp() {
     const pool = WORD_IDEAS[letter] || []
     ui.helpWords.push({ letter, words: shuffle(pool).slice(0, 3) })
   }
-  // Opening the ideas panel costs one point, charged by the host.
+  // Opening the ideas panel costs one point, unless this player has the lowest score.
   if (session.role === 'host') {
     applyHelpUse(session.selfId)
   } else {
@@ -2151,7 +2174,7 @@ function renderSubmitHelp() {
             </div>
           </div>`).join('')}
       </div>
-      <p class="hint">This cost you 1 point. You can open it once per round; use the ideas or invent your own.</p>
+      <p class="hint">${ui.helpFree ? 'Free for the lowest score this round.' : 'This cost you 1 point.'} You can open it once per round; use the ideas or invent your own.</p>
     </section>`
 }
 
@@ -2394,9 +2417,9 @@ function renderSubmit(snap, you) {
             <button class="btn primary big" data-action="lock-submission">Lock it in</button>
           </div>`}` : ''}
         ${showForm ? `
-          ${!own ? `
+          ${!own && !isFinal ? `
           <div class="submit-help-bar">
-            <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}" ${!ui.helpOpen && helpUsed ? 'disabled' : ''}>${ui.helpOpen ? 'Hide word ideas' : helpUsed ? 'Ideas used (−1 pt)' : 'Need ideas? (−1 pt)'}</button>
+            <button class="btn ghost small" data-action="toggle-submit-help" aria-expanded="${ui.helpOpen}" ${!ui.helpOpen && helpUsed ? 'disabled' : ''}>${ui.helpOpen ? 'Hide word ideas' : helpUsed ? 'Ideas used' : you?.freeHints ? 'Need ideas? (Free)' : 'Need ideas? (−1 pt)'}</button>
           </div>
           ${renderSubmitHelp()}` : ''}
           ${own ? `
@@ -2706,6 +2729,7 @@ function renderResults(snap) {
             <div class="winner-name-banner">${esc(rr.winnerName || 'Player')}</div>
             <p class="entry-text xlarge">${renderEntryText(winner.text)}</p>
             <div class="winner-bonus">+${rr.winnerBonus} round bonus</div>
+            ${rr.winnerVoterCount ? `<div class="winner-vote-bonus">+${WINNER_VOTE_BONUS} pts to the ${rr.winnerVoterCount} voter${rr.winnerVoterCount === 1 ? '' : 's'} who picked the winner</div>` : ''}
           </section>` : ''}
         <div class="entry-list result-list">
           ${rr.entries.map((entry, index) => `
@@ -2837,6 +2861,7 @@ function render() {
     ui.helpOpen = false
     ui.helpWords = []
     ui.helpUsed = false
+    ui.helpFree = false
   }
 
   const you = currentYou()
@@ -2848,6 +2873,7 @@ function render() {
       ui.editingSubmission = false
       ui.helpOpen = false
       ui.helpWords = []
+      ui.helpFree = false
     }
   }
   const key = [
@@ -2861,6 +2887,7 @@ function render() {
     snap.final?.winnerId || '',
     you?.finalChallenge ?? '',
     (you?.finalSubmissions || []).map(s => `${s.challenge}:${s.locked ? 1 : 0}`).join(','),
+    you?.freeHints ? 'free' : '',
     you?.ownEntryId || '',
     you?.submission?.id || '',
     you?.submission?.elapsedMs ?? '',

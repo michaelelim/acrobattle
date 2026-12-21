@@ -579,6 +579,12 @@ h1, h2, h3, p { margin-top: 0; }
   background: var(--lime); color: var(--ink);
   font-size: .86rem; font-weight: 900;
 }
+.winner-vote-bonus {
+  margin-top: 10px;
+  color: var(--muted-light);
+  font-size: .82rem;
+  font-weight: 700;
+}
 .result-card { padding-bottom: 16px; }
 .result-card.is-winner { border-color: rgba(215, 255, 92, .58); background: rgba(215, 255, 92, .075); }
 .score-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
@@ -870,7 +876,12 @@ h1, h2, h3, p { margin-top: 0; }
 .final-challenge-card { padding: 20px; border-radius: 24px; }
 .final-challenge-card .eyebrow { color: var(--muted); opacity: 1; }
 .final-challenge-card h2 { margin: 4px 0 12px; font-size: 1.3rem; }
-.final-challenge-card .letter-badge { display: inline-block; }
+.final-challenge-card .letter-badge {
+  display: inline-block;
+  background: var(--ink);
+  color: var(--lime);
+  border-color: transparent;
+}
 .final-challenge-card .entry-text { color: var(--ink); }
 .final-challenge-card .entry-text .word b { color: #667800; }
 .final-challenge-card .submit-time { color: var(--muted); }
