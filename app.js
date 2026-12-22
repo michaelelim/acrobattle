@@ -2,10 +2,10 @@ import qrcode from './vendor/qrcode.mjs'
 import { CATEGORIES } from './categories.js?v=2'
 import { WORD_IDEAS } from './words.js'
 import {
-  MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, TARGET_SCORE,
+  MAX_PLAYERS, SUBMIT_MS, VOTE_MS, FINAL_SUBMIT_MS, CATEGORY_PICK_MS, CATEGORY_REVEAL_MS, TARGET_SCORE,
   MIN_ENTRIES, CATEGORY_OFFERS, WINNER_FIRST_BONUS, WINNER_SECOND_BONUS, letterCountForRound, randomLetters,
   submitMsForLetters, shuffle, validateEntry, isValidBallot, scoreRound
-} from './rules.js?v=7'
+} from './rules.js?v=8'
 import { genCode, genId, openRoom, roomUrl, parseJoinPayload, clampBroker } from './net.js'
 import { initAudio, unlockAudio, playCue, startMusic, stopMusic, configureMusicForRole, duckMusic, tickCountdown } from './audio.js?v=5'
 
@@ -151,6 +151,7 @@ function phaseTotal(snap) {
   if (phase === 'submit') return snap.final?.active ? FINAL_SUBMIT_MS : submitMsForLetters((snap.letters || []).length || 3)
   if (phase === 'vote') return VOTE_MS
   if (phase === 'category_pick') return CATEGORY_PICK_MS
+  if (phase === 'category_reveal') return CATEGORY_REVEAL_MS
   return 0
 }
 
@@ -159,6 +160,7 @@ function remainingFromState(state) {
   if (state.phase === 'submit') return Math.max(0, state.phaseDeadline - now)
   if (state.phase === 'vote') return Math.max(0, state.phaseDeadline - now)
   if (state.phase === 'category_pick') return Math.max(0, state.categoryDeadline - now)
+  if (state.phase === 'category_reveal') return Math.max(0, state.phaseDeadline - now)
   return 0
 }
 
@@ -615,7 +617,7 @@ function snapshotFor(viewerId) {
     }
   }
 
-  const inGame = ['submit', 'vote', 'results'].includes(state.phase)
+  const inGame = ['category_reveal', 'submit', 'vote', 'results'].includes(state.phase)
   const winner = state.phase === 'gameover' && state.winnerId
     ? {
         id: state.winnerId,
@@ -846,8 +848,8 @@ function pickCategoryAs(category) {
   if (category !== 'Anything' && !state.usedCategories.includes(category)) state.usedCategories.push(category)
   state.lastCategory = category
   state.letters = randomLetters(letterCountForRound(state.round))
-  state.phase = 'submit'
-  state.phaseDeadline = Date.now() + submitMsForLetters(state.letters.length)
+  state.phase = 'category_reveal'
+  state.phaseDeadline = Date.now() + CATEGORY_REVEAL_MS
   state.submissions = []
   state.publicEntries = null
   state.votes = {}
@@ -858,6 +860,17 @@ function pickCategoryAs(category) {
   state.entrySeq = 0
   state.version += 1
   resetRoundUi()
+  lastRenderKey = ''
+  sendPrivateToAll()
+  broadcast(true)
+}
+
+function beginSubmissionRound() {
+  const state = session.state
+  if (state.phase !== 'category_reveal') return
+  state.phase = 'submit'
+  state.phaseDeadline = Date.now() + submitMsForLetters(state.letters.length)
+  state.version += 1
   lastRenderKey = ''
   sendPrivateToAll()
   broadcast(true)
@@ -1541,6 +1554,9 @@ function hostTick() {
     } else {
       broadcast()
     }
+  } else if (state.phase === 'category_reveal') {
+    if (now >= state.phaseDeadline) beginSubmissionRound()
+    else broadcast()
   } else if (state.phase === 'submit') {
     if (state.final?.intro) broadcast()
     else if (now >= state.phaseDeadline || allConnectedLocked(state)) closeSubmit()
@@ -2117,6 +2133,25 @@ function renderCategoryPick(snap, you) {
           </div>`}
         ${session.role === 'host' && !isChooser ? `
           <div class="host-controls"><span class="host-note">You're the host. You'll take over if the winner doesn't choose.</span></div>` : ''}
+      </main>
+    </div>`
+}
+
+function renderCategoryReveal(snap) {
+  const seconds = Math.max(1, Math.ceil(remainingForView() / 1000))
+  return `
+    <div class="screen game-screen">
+      ${topbarHtml(snap)}
+      <main class="phase">
+        <section class="category-reveal-card">
+          <div class="eyebrow">Round ${snap.round}${snap.suddenDeath ? ' · Sudden death' : ''} · Category chosen</div>
+          <h1 class="category-reveal-name">${esc(snap.category || '')}</h1>
+          <p class="category-reveal-sub">Get ready. The letters and submission timer start in:</p>
+          <div class="timer reveal-timer" data-timer>
+            <div class="timer-head"><span class="timer-num" data-time-num>${seconds}</span><span class="timer-unit">sec</span></div>
+            <div class="timer-track"><div class="timer-fill"></div></div>
+          </div>
+        </section>
       </main>
     </div>`
 }
@@ -2918,6 +2953,7 @@ function render() {
   let html = ''
   if (snap.phase === 'lobby') html = renderLobby(snap)
   else if (snap.phase === 'category_pick') html = renderCategoryPick(snap, you)
+  else if (snap.phase === 'category_reveal') html = renderCategoryReveal(snap)
   else if (snap.phase === 'submit') html = renderSubmit(snap, you)
   else if (snap.phase === 'vote') html = renderVote(snap, you)
   else if (snap.phase === 'results') html = renderResults(snap)
