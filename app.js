@@ -2858,6 +2858,7 @@ function render() {
       playCue('round_win')
     }
   }
+  const enteringGameOver = phaseKey !== lastPhaseKey && snap.phase === 'gameover'
   if (phaseKey !== lastPhaseKey) {
     lastPhaseKey = phaseKey
     ui.voteFirst = null
@@ -2930,6 +2931,7 @@ function render() {
     ? { start: activeInput.selectionStart, end: activeInput.selectionEnd }
     : null
   app.innerHTML = html
+  if (enteringGameOver) window.scrollTo(0, 0)
   if (focusState) {
     const input = document.getElementById('entry-input')
     if (input) {
