@@ -1384,7 +1384,12 @@ function finishFinalVote(votes) {
     }
     let legWinnerId = null
     if (active.length === 1) {
+      // Only one finalist submitted a valid backronym: they automatically get every eligible vote.
       legWinnerId = active[0].playerId
+      const autoVotes = eligibleVoterIds(state).length
+      tally[legWinnerId] = (tally[legWinnerId] || 0) + autoVotes
+      entryVotes[active[0].id] = (entryVotes[active[0].id] || 0) + autoVotes
+      counted += autoVotes
     } else if (active.length >= 2) {
       const ranked = f.finalistIds.slice().sort((a, b) => (tally[b] || 0) - (tally[a] || 0))
       if ((tally[ranked[0]] || 0) > (tally[ranked[1]] || 0)) legWinnerId = ranked[0]
@@ -2543,7 +2548,7 @@ function displayFinalVoteChallenges(challenges) {
         <div class="entry-card"><p class="entry-text">No valid entries for this challenge.</p></div>` :
         c.entries.length === 1 ? `
         <article class="entry-card">
-          <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic challenge win</span></div>
+          <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic win · all votes</span></div>
           <p class="entry-text">${renderEntryText(c.entries[0].text)}</p>
         </article>` : `
         <div class="entry-list">
@@ -2597,7 +2602,7 @@ function renderFinalVote(snap, you) {
                 <div class="entry-card"><p class="entry-text">No valid entries for this challenge.</p></div>` :
                 c.entries.length === 1 ? `
                 <article class="entry-card">
-                  <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic challenge win</span></div>
+                  <div class="entry-top"><span class="entry-index">Only entry</span><span class="tag gold">Automatic win · all votes</span></div>
                   <p class="entry-text">${renderEntryText(c.entries[0].text)}</p>
                 </article>` : `
                 <div class="entry-list">
