@@ -14,8 +14,8 @@ export const CATEGORY_OFFERS = 3
 export const WINNER_FIRST_BONUS = 3
 export const WINNER_SECOND_BONUS = 2
 
-// 3, 4, 5, 4, 3, 4, 5, 4...
-export const LETTER_CYCLE = [3, 4, 5, 4]
+// 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 4, 3...
+export const LETTER_CYCLE = [2, 3, 4, 5, 4, 3]
 export const LETTER_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWYZ'
 // Q and Z stay in the pool but appear much less often than the other letters.
 const RARE_LETTERS = new Set(['Q', 'Z'])

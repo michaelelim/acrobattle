@@ -223,7 +223,7 @@ function renderHome() {
           <div class="steps">
             <div><b>1</b><span>Pick a category</span></div>
             <div><b>2</b><span>Build a backronym in time</span></div>
-            <div><b>3</b><span>Vote for your favourite</span></div>
+            <div><b>3</b><span>Vote for 1st and 2nd place</span></div>
             <div><b>4</b><span>Reach the final showdown</span></div>
           </div>
         </section>
@@ -1158,8 +1158,8 @@ function ballotError(state, playerId, ballot) {
   const own = state.submissions.find(s => s.playerId === playerId)?.id || null
   if (!isValidBallot(ballot, entryIds, own)) {
     return entryIds.length <= 2
-      ? 'Pick a first favourite. You cannot vote for your own entry.'
-      : 'Pick a first and second favourite. Neither can be your own entry.'
+      ? 'Pick a 1st place backronym. You cannot vote for your own entry.'
+      : 'Pick a 1st place and a 2nd place backronym. Neither can be your own entry.'
   }
   return ''
 }
@@ -1202,8 +1202,8 @@ function submitMyBallot() {
   const own = currentYou()?.ownEntryId || null
   if (!isValidBallot(ballot, entryIds, own)) {
     toast(firstOnly
-      ? 'Pick a first favourite. You cannot vote for your own entry.'
-      : 'Pick a first and second favourite. Neither can be your own entry.')
+      ? 'Pick a 1st place backronym. You cannot vote for your own entry.'
+      : 'Pick a 1st place and a 2nd place backronym. Neither can be your own entry.')
     return
   }
   playCue('vote')
@@ -2093,8 +2093,8 @@ function renderLobby(snap) {
       </div>
       <div class="lobby-rules">
         <span><b>60s+</b> to write a backronym (+10s per extra letter)</span>
-        <span><b>2 pts</b> for a 1st-place vote</span>
-        <span><b>1 pt</b> for a 2nd-place vote</span>
+        <span><b>2 pts</b> for a 1st-place backronym</span>
+        <span><b>1 pt</b> for a 2nd-place backronym</span>
         <span><b>+3 / +2 pts</b> when your 1st / 2nd choice wins the round</span>
         <span><b>Unlimited free hints</b> for the lowest score</span>
         <span><b>30 pts</b> reaches the final showdown</span>
@@ -2376,7 +2376,7 @@ function renderFinalIntro(snap) {
         <section class="final-intro-card">
           <div class="eyebrow">Final showdown</div>
           <h1>Final showdown</h1>
-          <p class="phase-sub">Top two scorers. Two backronyms each. 90 seconds to lock them both in.</p>
+          <p class="phase-sub">Top two scorers go head to head. Each finalist must submit 2 backronyms back to back in 90 seconds.</p>
           <div class="finalists-stage">
             ${finalists.map((p, i) => `
               <article class="finalist-card ${i === 0 ? 'first' : 'second'}">
@@ -2410,9 +2410,13 @@ function renderSubmit(snap, you) {
   const editing = !!own && !own.locked && ui.editingSubmission
   const showForm = !own || editing
   const status = draftStatus(ui.draft, snap.letters || ['A', 'B', 'C'])
+  const finalEntries = you?.finalSubmissions || []
   const firstFinalEntry = isFinal && finalChallenge === 2
-    ? (you?.finalSubmissions || []).find(s => s.challenge === 1 && s.locked)
+    ? finalEntries.find(s => s.challenge === 1 && s.locked)
     : null
+  const finalFirstLocked = finalEntries.some(s => s.challenge === 1 && s.locked)
+  const finalSecondLocked = finalEntries.some(s => s.challenge === 2 && s.locked)
+  const finalStepClass = (challenge, locked) => locked ? 'done' : finalChallenge === challenge ? 'current' : ''
   return `
     <div class="screen game-screen">
       ${topbarHtml(snap)}
@@ -2433,6 +2437,18 @@ function renderSubmit(snap, you) {
           </div>
           ${timerBlock()}
         </div>
+        ${isFinal ? `
+        <section class="final-battle-banner" aria-label="Final showdown instructions">
+          <div>
+            <div class="eyebrow">Final showdown · 2 backronyms back to back</div>
+            <strong>You must submit and lock in 2 backronyms.</strong>
+            <p>Lock in backronym 1 to move straight to backronym 2. Both must be locked before voting starts.</p>
+          </div>
+          <div class="final-battle-steps" aria-label="Your final progress">
+            <span class="${finalStepClass(1, finalFirstLocked)}">${finalFirstLocked ? '✓' : '1'} <em>Backronym 1</em></span>
+            <span class="${finalStepClass(2, finalSecondLocked)}">${finalSecondLocked ? '✓' : '2'} <em>Backronym 2</em></span>
+          </div>
+        </section>` : ''}
         <div class="letter-row" aria-label="Letters ${esc((snap.letters || []).join(' '))}">
           ${(snap.letters || []).map(letter => `<span class="letter-tile">${esc(letter)}</span>`).join('')}
         </div>
@@ -2453,7 +2469,7 @@ function renderSubmit(snap, you) {
           ${own.locked ? '' : `
           <div class="submitted-actions">
             <button class="btn ghost" data-action="edit-submission">Edit submission</button>
-            <button class="btn primary big" data-action="lock-submission">Lock it in</button>
+            <button class="btn primary big" data-action="lock-submission">${isFinal ? (finalChallenge === 1 ? 'Lock in & go to backronym 2' : 'Lock in backronym 2') : 'Lock it in'}</button>
           </div>`}` : ''}
         ${showForm ? `
           ${!own && !isFinal ? `
@@ -2638,13 +2654,13 @@ function renderVote(snap, you) {
         <div class="phase-head">
           <div>
             <div class="eyebrow">Round ${snap.round} · Anonymous vote</div>
-            <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your favourite' : 'Pick your favourites'}</h1>
+            <h1>${ballot ? 'Votes locked in' : firstOnly ? 'Pick your 1st place backronym' : 'Pick your 1st and 2nd place backronyms'}</h1>
             <div class="round-category"><span>Category</span><strong>${esc(snap.category || '')}</strong></div>
             <p class="phase-sub">${ballot
               ? 'Waiting for the other players to finish.'
               : firstOnly
-                ? 'Two entries this round, so choose a 1st favourite only. You cannot vote for your own entry.'
-                : 'Choose a 1st and a 2nd favourite. You cannot vote for your own entry.'}</p>
+                ? 'Two entries this round, so pick a 1st place backronym only. You cannot vote for your own entry.'
+                : 'Pick a 1st place backronym and a 2nd place backronym. You cannot vote for your own entry.'}</p>
           </div>
           ${timerBlock()}
         </div>
@@ -2666,12 +2682,12 @@ function renderVote(snap, you) {
                 <div class="vote-actions">
                   <button class="vote-btn first ${isFirst ? 'active' : ''}" data-action="pick-vote" data-value="${esc(entry.id)}" data-slot="first"
                     ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isFirst}">
-                    <span>1st</span><small>+2</small>
+                    <span>1st place</span><small>+2</small>
                   </button>
                   ${firstOnly ? '' : `
                   <button class="vote-btn second ${isSecond ? 'active' : ''}" data-action="pick-vote" data-value="${esc(entry.id)}" data-slot="second"
                     ${isOwn || ballot ? 'disabled' : ''} aria-pressed="${isSecond}">
-                    <span>2nd</span><small>+1</small>
+                    <span>2nd place</span><small>+1</small>
                   </button>`}
                 </div>
               </article>`
@@ -2680,8 +2696,8 @@ function renderVote(snap, you) {
         ${!ballot ? `
           <div class="vote-submit">
             <p class="hint center">${firstOnly
-              ? (!first ? 'Pick your 1st favourite.' : 'Ready. Your vote is locked once you submit.')
-              : (!first ? 'Pick your first favourite.' : !second ? 'Now pick a different second favourite.' : 'Ready. Both choices are locked once you submit.')}</p>
+              ? (!first ? 'Pick your 1st place backronym.' : 'Ready. Your vote is locked once you submit.')
+              : (!first ? 'Pick your 1st place backronym.' : !second ? 'Now pick a different 2nd place backronym.' : 'Ready. Your 1st and 2nd place votes are locked once you submit.')}</p>
             <button class="btn primary big" data-action="cast-vote" ${complete ? '' : 'disabled'}>${firstOnly ? 'Lock in my vote' : 'Lock in my votes'}</button>
           </div>` : ''}
         ${ballot ? reactionBarHtml('Send a reaction while you wait') : ''}
@@ -2782,7 +2798,7 @@ function renderResults(snap) {
               </div>
               <p class="entry-text">${renderEntryText(entry.text)}</p>
               <div class="score-chips">
-                ${autoWin ? '' : `<span>1st × ${entry.first}</span>${firstOnly ? '' : `<span>2nd × ${entry.second}</span>`}`}
+                ${autoWin ? '' : `<span>1st place × ${entry.first}</span>${firstOnly ? '' : `<span>2nd place × ${entry.second}</span>`}`}
                 ${entry.speedBonus ? '<span class="chip-speed">Fastest +3</span>' : ''}
                 ${entry.winnerBonus ? `<span class="chip-winner">Winner +${entry.winnerBonus}</span>` : ''}
               </div>

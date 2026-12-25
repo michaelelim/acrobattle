@@ -445,6 +445,53 @@ h1, h2, h3, p { margin-top: 0; }
 .reveal-timer.urgent .timer-num { color: var(--lime); }
 .reveal-timer.urgent .timer-fill { background: var(--lime); }
 
+/* ---------- final battle instructions ---------- */
+
+.final-battle-banner {
+  max-width: 760px;
+  margin: 0 auto 18px;
+  padding: 16px 20px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, rgba(255, 107, 61, .18), rgba(215, 255, 92, .12));
+  border: 1px solid rgba(215, 255, 92, .42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.final-battle-banner .eyebrow { color: var(--lime); opacity: .95; }
+.final-battle-banner strong {
+  display: block;
+  margin: 6px 0 4px;
+  font-size: clamp(1.15rem, 2.8vw, 1.4rem);
+  line-height: 1.15;
+}
+.final-battle-banner p {
+  margin: 0;
+  color: #d7d2e5;
+  font-size: .88rem;
+  line-height: 1.4;
+  max-width: 44em;
+}
+.final-battle-steps { display: flex; gap: 8px; flex-wrap: wrap; }
+.final-battle-steps span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(255, 255, 255, .07);
+  color: var(--muted-light);
+  font-size: .82rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.final-battle-steps em { font-style: normal; font-weight: 700; }
+.final-battle-steps span.current { background: var(--lime); color: var(--ink); border-color: var(--lime); }
+.final-battle-steps span.done { border-color: rgba(215, 255, 92, .5); color: #e8ffa7; }
+
 /* ---------- submit ---------- */
 
 .letter-row { display: flex; justify-content: center; gap: clamp(10px, 3vw, 18px); margin: 4px 0 22px; }
